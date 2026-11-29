@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 
 mod metadata;
+mod short_names;
 
 pub use metadata::{SymlinkMetadata, symlink_metadata};
+pub use short_names::expand_short_names;
 
 use crate::ResolveError;
 

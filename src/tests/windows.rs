@@ -1,6 +1,6 @@
 use std::{
     ffi::{OsStr, OsString},
-    fs::canonicalize,
+    fs::{self, canonicalize},
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
 };
@@ -108,4 +108,69 @@ fn forward_slash_path_resolved_to_backslash() {
         .resolve(&dir, &specifier)
         .map(|r| r.into_path_buf().to_string_lossy().to_string());
     assert_eq!(resolved, Ok(expected), "symlinks: false");
+}
+
+fn short_path(path: &Path) -> Option<PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    const BUFFER_SIZE: u32 = 1024;
+    let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut buffer = vec![0; BUFFER_SIZE as usize];
+    // SAFETY: Win32 API call
+    let length = unsafe { GetShortPathNameW(path_wide.as_ptr(), buffer.as_mut_ptr(), BUFFER_SIZE) };
+    if length == 0 || length >= BUFFER_SIZE {
+        return None;
+    }
+    let short_path = PathBuf::from(OsString::from_wide(&buffer[..length as usize]));
+    (short_path != path).then_some(short_path)
+}
+
+fn junction(original: &Path, link: &Path) {
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([link, original])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn symlink_targets_with_short_names() {
+    let dir = std::env::temp_dir().join(format!("oxc-resolver-short-names-{}", std::process::id()));
+    _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    fs::write(dir.join("lib").join("index.js"), "").unwrap();
+    let long_dir = crate::windows::strip_windows_prefix(canonicalize(&dir).unwrap()).unwrap();
+    // Skip test if the volume doesn't create short names
+    let Some(short_dir) = short_path(&long_dir) else {
+        _ = fs::remove_dir_all(&dir);
+        return;
+    };
+    let (long_name, short_name) = (long_dir.file_name().unwrap(), short_dir.file_name().unwrap());
+    let lowercase_parent =
+        PathBuf::from(long_dir.parent().unwrap().as_os_str().to_ascii_lowercase());
+
+    junction(&short_dir.join("lib"), &long_dir.join("short-link"));
+    junction(&lowercase_parent.join(short_name).join("lib"), &long_dir.join("lowercase-link"));
+    let relative_link = std::os::windows::fs::symlink_dir(
+        Path::new("..").join(short_name).join("lib"),
+        long_dir.join("relative-link"),
+    );
+
+    let resolver = Resolver::default();
+    let resolve = |specifier: &str| resolver.resolve(&long_dir, specifier).unwrap().into_path_buf();
+    let expected = long_dir.join("lib").join("index.js");
+    assert_eq!(resolve("./short-link/index.js"), expected);
+    // Only the short names change.
+    assert_eq!(
+        resolve("./lowercase-link/index.js"),
+        lowercase_parent.join(long_name).join("lib").join("index.js")
+    );
+    // Skip if the process can't create symlinks
+    if relative_link.is_ok() {
+        assert_eq!(resolve("./relative-link/index.js"), expected);
+    }
+
+    _ = fs::remove_dir_all(&dir);
 }
