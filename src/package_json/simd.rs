@@ -57,6 +57,10 @@ impl<'a> JsonValue for BorrowedValue<'a> {
         }
     }
 
+    fn is_null(&self) -> bool {
+        matches!(self, BorrowedValue::Static(simd_json::StaticNode::Null))
+    }
+
     fn as_slice(&self) -> Option<&[Self]> {
         match self {
             BorrowedValue::Array(arr) => Some(arr.as_slice()),

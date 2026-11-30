@@ -339,6 +339,72 @@ fn exports_esm_match_finds_declaration() {
     );
 }
 
+// -------- exports / imports: unresolved conditions fall through --------
+
+#[test]
+fn exports_types_condition_after_unresolved_import() {
+    // https://github.com/oxc-project/oxc-resolver/issues/1436
+    // `tsc --moduleResolution bundler --traceResolution`:
+    // Matched 'exports' condition 'import'.
+    // Failed to resolve under condition 'import'.
+    // Matched 'exports' condition 'types'.
+    let r = resolver();
+    let pkg = dts_fixture().join("node_modules/exports-types-last");
+    let self_file = pkg.join("index.ts");
+    let cases = [
+        (containing_file(), "exports-types-last", "lib/types/index.d.ts"),
+        // No declaration file, the `.js` target resolves in the JavaScript pass.
+        (containing_file(), "exports-types-last/untyped", "lib/esm/untyped.js"),
+        // `.json` is only accepted in the JavaScript pass.
+        (containing_file(), "exports-types-last/data", "lib/types/index.d.ts"),
+        // Self reference
+        (self_file.clone(), "exports-types-last", "lib/types/index.d.ts"),
+        (self_file.clone(), "#internal", "lib/types/internal.d.ts"),
+        // A bare `imports` target resolves as a module from the package directory.
+        (self_file.clone(), "#self", "lib/types/index.d.ts"),
+        // A bare `imports` target with an invalid package.json falls through.
+        (self_file, "#fallback", "lib/types/internal.d.ts"),
+    ];
+    for (file, specifier, expected) in cases {
+        let result = r.resolve_dts(&file, specifier).map(crate::Resolution::into_path_buf);
+        assert_eq!(result, Ok(pkg.join(expected)), "{specifier}");
+    }
+
+    // Like TypeScript, `types` is a condition even if it is not in `condition_names`.
+    let r = Resolver::new(ResolveOptions::default());
+    let result = r.resolve_dts(containing_file(), "exports-types-last").unwrap();
+    assert_eq!(result.path(), pkg.join("lib/types/index.d.ts"));
+}
+
+#[test]
+fn exports_null_target() {
+    // TS stops at a `null` target, `@types/exports-null` is not looked up.
+    let r = resolver();
+    let self_file = dts_fixture().join("node_modules/exports-null/index.ts");
+    let cases = [
+        (containing_file(), "exports-null"),
+        (containing_file(), "exports-null/internal"),
+        // Self reference
+        (self_file, "exports-null/internal"),
+    ];
+    for (file, specifier) in cases {
+        let result = r.resolve_dts(&file, specifier).map(crate::Resolution::into_path_buf);
+        assert_eq!(result, Err(ResolveError::NotFound(specifier.into())), "{specifier}");
+    }
+}
+
+#[test]
+fn self_reference_exports_fields() {
+    let r = Resolver::new(ResolveOptions {
+        condition_names: vec!["import".into(), "types".into()],
+        exports_fields: vec![vec!["publishConfig".into(), "exports".into()]],
+        ..ResolveOptions::default()
+    });
+    let pkg = dts_fixture().join("node_modules/custom-exports-field");
+    let result = r.resolve_dts(pkg.join("index.ts"), "custom-exports-field").unwrap();
+    assert_eq!(result.path(), pkg.join("lib/main.d.ts"));
+}
+
 // -------- package.json types field (not typings) --------
 
 #[test]
