@@ -82,6 +82,7 @@ use rustc_hash::FxHashSet;
 use crate::{
     alias::{CompiledAlias, compile_alias},
     context::ResolveContext as Ctx,
+    package_json::ExportsKeys,
     path::SLASH_START,
     specifier::Specifier,
 };
@@ -1636,20 +1637,12 @@ impl ResolverImpl {
         ctx: &mut Ctx,
     ) -> ResolveResult {
         let conditions = &self.options.condition_names;
+        let keys = exports.keys();
         // 1. If exports is an Object with both a key starting with "." and a key not starting with ".", throw an Invalid Package Configuration error.
-        if let Some(map) = exports.as_map() {
-            let mut has_dot = false;
-            let mut without_dot = false;
-            for key in map.keys() {
-                let starts_with_dot_or_hash = key.starts_with(['.', '#']);
-                has_dot = has_dot || starts_with_dot_or_hash;
-                without_dot = without_dot || !starts_with_dot_or_hash;
-                if has_dot && without_dot {
-                    return Err(ResolveError::InvalidPackageConfig(
-                        package_url.path().join("package.json"),
-                    ));
-                }
-            }
+        if keys == ExportsKeys::Mixed {
+            return Err(ResolveError::InvalidPackageConfig(
+                package_url.path().join("package.json"),
+            ));
         }
         // 2. If subpath is equal to ".", then
         // Note: subpath is not prepended with a dot when passed in.
@@ -1661,19 +1654,15 @@ impl ResolverImpl {
                     // 1. Set mainExport to exports.
                     Some(Cow::Borrowed(exports))
                 }
+                ImportsExportsKind::Map if keys == ExportsKeys::Conditions => {
+                    Some(Cow::Borrowed(exports))
+                }
                 // 3. Otherwise if exports is an Object containing a "." property, then
-                _ => exports.as_map().and_then(|map| {
-                    map.get(".").map_or_else(
-                        || {
-                            if map.keys().any(|key| key.starts_with("./") || key.starts_with('#')) {
-                                None
-                            } else {
-                                Some(Cow::Borrowed(exports))
-                            }
-                        },
-                        |entry| Some(Cow::Owned(entry)),
-                    )
-                }),
+                // 1. Set mainExport to exports["."].
+                ImportsExportsKind::Map => {
+                    exports.as_map().and_then(|map| map.get(".")).map(Cow::Owned)
+                }
+                ImportsExportsKind::Invalid => None,
             };
             // 4. If mainExport is not undefined, then
             if let Some(main_export) = main_export {
@@ -1695,7 +1684,9 @@ impl ResolverImpl {
             }
         }
         // 3. Otherwise, if exports is an Object and all keys of exports start with ".", then
-        if let Some(exports) = exports.as_map() {
+        if keys == ExportsKeys::Subpaths
+            && let Some(exports) = exports.as_map()
+        {
             // 1. Let matchKey be the string "./" concatenated with subpath.
             // Note: `package_imports_exports_resolve` does not require the leading dot.
             let match_key = &subpath;
