@@ -4,6 +4,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// Replaces 8.3 short names (`VITE-8~1`) in the symlink `target` of `link` with their long names,
+/// so that a file reached through the link has a single path.
 pub fn expand_short_names(link: &Path, target: PathBuf) -> PathBuf {
     // Every short name Windows generates contains a `~`.
     if !target.as_os_str().as_encoded_bytes().contains(&b'~') {
