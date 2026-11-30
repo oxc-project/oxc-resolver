@@ -69,6 +69,17 @@ pub enum ImportsExportsKind {
     Invalid,
 }
 
+/// The keys of an `"exports"` value, for steps 1 to 3 of `PACKAGE_EXPORTS_RESOLVE`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExportsKeys {
+    /// Not an object, an empty object, or only condition names such as `"import"`.
+    Conditions,
+    /// Only subpaths such as `"."` and `"./foo"`.
+    Subpaths,
+    /// Both, which is an Invalid Package Configuration.
+    Mixed,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SideEffects<'a> {
     Bool(bool),
@@ -423,6 +434,17 @@ impl<'a, V: JsonValue> ImportsExportsEntryGeneric<'a, V> {
     #[must_use]
     pub fn as_map(&self) -> Option<ImportsExportsMapGeneric<'a, V::Object>> {
         self.0.as_object().map(ImportsExportsMapGeneric)
+    }
+
+    /// Classifies the keys in one pass. Keys starting with "." or "#" are subpaths.
+    pub(crate) fn keys(&self) -> ExportsKeys {
+        let Some(map) = self.as_map() else { return ExportsKeys::Conditions };
+        let mut keys = map.keys().map(|key| key.starts_with(['.', '#']));
+        match keys.next() {
+            Some(first) if keys.any(|dot| dot != first) => ExportsKeys::Mixed,
+            Some(true) => ExportsKeys::Subpaths,
+            _ => ExportsKeys::Conditions,
+        }
     }
 }
 
