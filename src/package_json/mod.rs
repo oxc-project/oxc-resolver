@@ -262,11 +262,7 @@ impl<S: PackageJsonBackend> PackageJsonGeneric<S> {
         Some(ImportsExportsEntryGeneric(self.field("exports")?))
     }
 
-    /// Returns whether `exports`, an exports field of this `package.json`, mixes keys starting
-    /// with "." with other keys.
-    ///
-    /// The result for the top-level `"exports"` field is computed once, because a map with
-    /// thousands of subpaths would otherwise be scanned on every resolve into the package.
+    /// [`ImportsExportsEntryGeneric::has_mixed_keys`], cached for the top-level `"exports"` field.
     pub(crate) fn exports_has_mixed_keys<V: JsonValue>(
         &self,
         exports: &ImportsExportsEntryGeneric<'_, V>,
@@ -449,16 +445,11 @@ impl<'a, V: JsonValue> ImportsExportsEntryGeneric<'a, V> {
         self.0.as_object().map(ImportsExportsMapGeneric)
     }
 
-    /// Returns whether this is an object with both a key starting with "." or "#" and a key
-    /// not starting with either.
+    /// Whether this is an object with both keys starting with "." or "#" and keys not starting with either.
     pub(crate) fn has_mixed_keys(&self) -> bool {
         self.as_map().is_some_and(|map| {
-            // Compare each key with the first key: one flag instead of two per key.
-            let mut keys = map.keys();
-            keys.next().is_some_and(|first| {
-                let first = first.starts_with(['.', '#']);
-                keys.any(|key| key.starts_with(['.', '#']) != first)
-            })
+            let mut keys = map.keys().map(|key| key.starts_with(['.', '#']));
+            keys.next().is_some_and(|first| keys.any(|dot| dot != first))
         })
     }
 }

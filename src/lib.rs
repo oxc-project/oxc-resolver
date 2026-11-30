@@ -1533,12 +1533,9 @@ impl ResolverImpl {
     ) -> ResolveResult {
         let conditions = &self.options.condition_names;
         // 1. If exports is an Object with both a key starting with "." and a key not starting with ".", throw an Invalid Package Configuration error.
-        // `package_json` caches the check for its top-level "exports" field.
-        let has_mixed_keys = package_json.map_or_else(
-            || exports.has_mixed_keys(),
-            |package_json| package_json.exports_has_mixed_keys(exports),
-        );
-        if has_mixed_keys {
+        if package_json
+            .map_or_else(|| exports.has_mixed_keys(), |p| p.exports_has_mixed_keys(exports))
+        {
             return Err(ResolveError::InvalidPackageConfig(
                 package_url.path().join("package.json"),
             ));

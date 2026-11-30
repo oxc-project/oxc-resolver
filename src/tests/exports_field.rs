@@ -214,14 +214,13 @@ fn invalid_exports_field_cached() {
     let f = super::fixture().join("exports-field");
     let p = f.join("node_modules/invalid-exports-field/package.json");
 
-    // The second resolve reads the cached check of the top-level "exports" field.
     let resolver = Resolver::new(ResolveOptions::default());
     for _ in 0..2 {
         let resolution = resolver.resolve(&f, "invalid-exports-field");
         assert_eq!(resolution, Err(ResolveError::InvalidPackageConfig(p.clone())));
     }
 
-    // A resolver that shares the cache checks its own exports field, not the cached result.
+    // A resolver sharing the cache must not use the cached "exports" check for "browser".
     let resolver = resolver.clone_with_options(ResolveOptions {
         exports_fields: vec![vec!["browser".into()]],
         ..ResolveOptions::default()
