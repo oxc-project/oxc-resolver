@@ -101,6 +101,7 @@ pub trait JsonValue: Sized {
 
     fn as_str(&self) -> Option<&str>;
     fn as_bool(&self) -> Option<bool>;
+    fn is_null(&self) -> bool;
     fn as_slice(&self) -> Option<&[Self]>;
     fn as_object(&self) -> Option<&Self::Object>;
     fn entry_kind(&self) -> ImportsExportsKind;
@@ -434,6 +435,10 @@ impl<'a, V: JsonValue> ImportsExportsEntryGeneric<'a, V> {
     #[must_use]
     pub fn as_map(&self) -> Option<ImportsExportsMapGeneric<'a, V::Object>> {
         self.0.as_object().map(ImportsExportsMapGeneric)
+    }
+
+    pub(crate) fn is_null(&self) -> bool {
+        self.0.is_null()
     }
 
     /// Classifies the keys in one pass. Keys starting with "." or "#" are subpaths.

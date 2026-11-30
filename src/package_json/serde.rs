@@ -36,6 +36,10 @@ impl JsonValue for Value {
         }
     }
 
+    fn is_null(&self) -> bool {
+        self.is_null()
+    }
+
     fn as_slice(&self) -> Option<&[Self]> {
         match self {
             Value::Array(arr) => Some(arr.as_slice()),

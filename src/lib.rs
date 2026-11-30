@@ -1779,26 +1779,43 @@ impl ResolverImpl {
         tsconfig: Option<&TsConfig>,
         ctx: &mut Ctx,
     ) -> ResolveResult {
+        let Some((key, target, pattern_match)) = Self::imports_exports_match(match_key, match_obj)
+        else {
+            // 4. Return null.
+            return Ok(None);
+        };
+        // 1.2. Return the result of PACKAGE_TARGET_RESOLVE(packageURL, target, null, isImports, conditions).
+        // 3.2.3. Return the result of PACKAGE_TARGET_RESOLVE(packageURL, target, patternMatch, isImports, conditions).
+        self.package_target_resolve(
+            package_url,
+            key,
+            &target,
+            pattern_match,
+            is_imports,
+            conditions,
+            tsconfig,
+            ctx,
+        )
+    }
+
+    /// Steps 1 to 3 of PACKAGE_IMPORTS_EXPORTS_RESOLVE: find the key of `match_obj` matching
+    /// `match_key`.
+    ///
+    /// Returns the key, its target, and the pattern match (`None` for an exact match).
+    fn imports_exports_match<'a>(
+        match_key: &'a str,
+        match_obj: &ImportsExportsMap<'a>,
+    ) -> Option<(&'a str, ImportsExportsEntry<'a>, Option<&'a str>)> {
         // enhanced-resolve behaves differently, it throws
         // Error: CachedPath to directories is not possible with the exports field (specifier was ./dist/)
         if match_key.ends_with('/') {
-            return Ok(None);
+            return None;
         }
         // 1. If matchKey is a key of matchObj and does not contain "*", then
         if !match_key.contains('*') {
             // 1. Let target be the value of matchObj[matchKey].
             if let Some(target) = match_obj.get(match_key) {
-                // 2. Return the result of PACKAGE_TARGET_RESOLVE(packageURL, target, null, isImports, conditions).
-                return self.package_target_resolve(
-                    package_url,
-                    match_key,
-                    &target,
-                    None,
-                    is_imports,
-                    conditions,
-                    tsconfig,
-                    ctx,
-                );
+                return Some((match_key, target, None));
             }
         }
 
@@ -1839,21 +1856,7 @@ impl ResolverImpl {
                 }
             }
         }
-        if let Some(best_target) = best_target {
-            // 3. Return the result of PACKAGE_TARGET_RESOLVE(packageURL, target, patternMatch, isImports, conditions).
-            return self.package_target_resolve(
-                package_url,
-                best_key,
-                &best_target,
-                Some(best_match),
-                is_imports,
-                conditions,
-                tsconfig,
-                ctx,
-            );
-        }
-        // 4. Return null.
-        Ok(None)
+        best_target.map(|target| (best_key, target, Some(best_match)))
     }
 
     /// PACKAGE_TARGET_RESOLVE(packageURL, target, patternMatch, isImports, conditions)
