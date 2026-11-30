@@ -170,6 +170,9 @@ pub struct ResolveOptions {
     ///    * `\\.\D:\path\to\file`: reduced to `D:\path\to\file`;
     ///    * `\\.\UNC\server\share\path\to\file`: reduced to `\\server\share\path\to\file`.
     ///
+    /// On Windows, 8.3 short names in a symlink target are replaced with their long names,
+    /// e.g. `C:\PROGRA~1` becomes `C:\Program Files`.
+    ///
     /// Default `true`
     pub symlinks: bool,
 

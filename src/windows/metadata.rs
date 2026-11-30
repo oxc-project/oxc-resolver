@@ -53,7 +53,7 @@ pub fn symlink_metadata(path: &Path) -> io::Result<SymlinkMetadata> {
 /// This path may or may not have a verbatim prefix.
 ///
 /// Based on <https://github.com/rust-lang/rust/blob/1.89.0/library/std/src/sys/path/windows.rs#L82-L88>
-fn maybe_verbatim(path: &Path) -> io::Result<Vec<u16>> {
+pub(super) fn maybe_verbatim(path: &Path) -> io::Result<Vec<u16>> {
     let path = to_u16s(path)?;
     get_long_path(path)
 }

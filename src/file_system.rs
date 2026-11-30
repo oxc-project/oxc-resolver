@@ -240,10 +240,13 @@ impl FileSystemOs {
     /// See [std::fs::read_link]
     #[inline]
     pub fn read_link(path: &Path) -> Result<PathBuf, ResolveError> {
-        let path = fs::read_link(path)?;
+        let target = fs::read_link(path)?;
         cfg_select! {
-            target_os = "windows" => crate::windows::strip_windows_prefix(path),
-            _ => Ok(path),
+            target_os = "windows" => {
+                let target = crate::windows::strip_windows_prefix(target)?;
+                Ok(crate::windows::expand_short_names(path, target))
+            }
+            _ => Ok(target),
         }
     }
 
