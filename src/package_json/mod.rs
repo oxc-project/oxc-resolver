@@ -151,6 +151,9 @@ pub struct PackageJsonGeneric<S> {
     pub realpath: PathBuf,
 
     pub(crate) store: S,
+
+    /// [`ImportsExportsEntryGeneric::has_mixed_keys`] of the top-level `"exports"` field.
+    exports_has_mixed_keys: bool,
 }
 
 impl<S: PackageJsonBackend> fmt::Debug for PackageJsonGeneric<S> {
@@ -165,6 +168,13 @@ impl<S: PackageJsonBackend> fmt::Debug for PackageJsonGeneric<S> {
 }
 
 impl<S: PackageJsonBackend> PackageJsonGeneric<S> {
+    fn new(path: PathBuf, realpath: PathBuf, store: S) -> Self {
+        let exports = store.root().as_object().and_then(|object| object.get("exports"));
+        let exports_has_mixed_keys =
+            exports.is_some_and(|exports| ImportsExportsEntryGeneric(exports).has_mixed_keys());
+        Self { path, realpath, store, exports_has_mixed_keys }
+    }
+
     /// Returns the path where the `package.json` was found.
     ///
     /// Contains the `package.json` filename.
@@ -306,16 +316,23 @@ impl<S: PackageJsonBackend> PackageJsonGeneric<S> {
     /// imported by name loaded either via a node_modules lookup or a
     /// self-reference to its own name.
     ///
+    /// Each entry comes with its [`ImportsExportsEntryGeneric::has_mixed_keys`]. It is known from
+    /// parsing for the top-level `"exports"` field, which can have thousands of subpaths.
+    ///
     /// <https://nodejs.org/api/packages.html#exports>
     pub(crate) fn exports_fields<'a>(
         &'a self,
         exports_fields: &'a [Vec<String>],
-    ) -> impl Iterator<Item = ImportsExportsEntryGeneric<'a, S::Value<'a>>> + 'a {
+    ) -> impl Iterator<Item = (ImportsExportsEntryGeneric<'a, S::Value<'a>>, bool)> + 'a {
         let object = self.store.root().as_object();
-        exports_fields
-            .iter()
-            .filter_map(move |object_path| get_value_by_path(object?, object_path))
-            .map(ImportsExportsEntryGeneric)
+        exports_fields.iter().filter_map(move |object_path| {
+            let exports = ImportsExportsEntryGeneric(get_value_by_path(object?, object_path)?);
+            let has_mixed_keys = match object_path.as_slice() {
+                [field] if field == "exports" => self.exports_has_mixed_keys,
+                _ => exports.has_mixed_keys(),
+            };
+            Some((exports, has_mixed_keys))
+        })
     }
 
     /// In addition to the "exports" field, there is a package "imports" field
@@ -423,6 +440,15 @@ impl<'a, V: JsonValue> ImportsExportsEntryGeneric<'a, V> {
     #[must_use]
     pub fn as_map(&self) -> Option<ImportsExportsMapGeneric<'a, V::Object>> {
         self.0.as_object().map(ImportsExportsMapGeneric)
+    }
+
+    /// Returns whether this is an object with both a key starting with "." or "#" and a key
+    /// starting with neither. Checks every key of a valid object.
+    pub(crate) fn has_mixed_keys(&self) -> bool {
+        self.as_map().is_some_and(|map| {
+            let mut is_subpath = map.keys().map(|key| key.starts_with(['.', '#']));
+            is_subpath.next().is_some_and(|first| is_subpath.any(|other| other != first))
+        })
     }
 }
 

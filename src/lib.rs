@@ -1616,10 +1616,15 @@ impl ResolverImpl {
         tsconfig: Option<&TsConfig>,
         ctx: &mut Ctx,
     ) -> ResolveResult {
-        for exports in package_json.exports_fields(&self.options.exports_fields) {
-            if let Some(path) =
-                self.package_exports_resolve(package_url, subpath, &exports, tsconfig, ctx)?
-            {
+        for (exports, has_mixed_keys) in package_json.exports_fields(&self.options.exports_fields) {
+            if let Some(path) = self.package_exports_resolve(
+                package_url,
+                subpath,
+                &exports,
+                has_mixed_keys,
+                tsconfig,
+                ctx,
+            )? {
                 return Ok(Some(path));
             }
         }
@@ -1632,24 +1637,16 @@ impl ResolverImpl {
         package_url: &CachedPath,
         subpath: &str,
         exports: &ImportsExportsEntry<'_>,
+        has_mixed_keys: bool,
         tsconfig: Option<&TsConfig>,
         ctx: &mut Ctx,
     ) -> ResolveResult {
         let conditions = &self.options.condition_names;
         // 1. If exports is an Object with both a key starting with "." and a key not starting with ".", throw an Invalid Package Configuration error.
-        if let Some(map) = exports.as_map() {
-            let mut has_dot = false;
-            let mut without_dot = false;
-            for key in map.keys() {
-                let starts_with_dot_or_hash = key.starts_with(['.', '#']);
-                has_dot = has_dot || starts_with_dot_or_hash;
-                without_dot = without_dot || !starts_with_dot_or_hash;
-                if has_dot && without_dot {
-                    return Err(ResolveError::InvalidPackageConfig(
-                        package_url.path().join("package.json"),
-                    ));
-                }
-            }
+        if has_mixed_keys {
+            return Err(ResolveError::InvalidPackageConfig(
+                package_url.path().join("package.json"),
+            ));
         }
         // 2. If subpath is equal to ".", then
         // Note: subpath is not prepended with a dot when passed in.

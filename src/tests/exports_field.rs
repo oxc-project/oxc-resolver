@@ -209,6 +209,27 @@ fn shared_resolvers() {
     assert_eq!(resolved_path, Ok(f3.join("node_modules/exports-field/index")));
 }
 
+// The check of the top-level "exports" field must not apply to another exports field.
+#[test]
+fn invalid_exports_field_other_field() {
+    let f = super::fixture().join("exports-field");
+    let package_json = f.join("node_modules/invalid-exports-field/package.json");
+
+    let resolver = Resolver::new(ResolveOptions::default());
+    let resolution = resolver.resolve(&f, "invalid-exports-field");
+    assert_eq!(resolution, Err(ResolveError::InvalidPackageConfig(package_json)));
+
+    let resolver = resolver.clone_with_options(ResolveOptions {
+        exports_fields: vec![vec!["browser".into()]],
+        ..ResolveOptions::default()
+    });
+    let resolution = resolver.resolve(&f, "invalid-exports-field");
+    assert!(
+        matches!(resolution, Err(ResolveError::PackagePathNotExported { .. })),
+        "{resolution:?}"
+    );
+}
+
 #[test]
 fn extension_alias_1_2() {
     let f = super::fixture().join("exports-field-and-extension-alias");
@@ -2538,6 +2559,7 @@ fn test_cases() {
                 &cached_path,
                 case.request,
                 &case.exports_field,
+                case.exports_field.has_mixed_keys(),
                 None,
                 &mut Ctx::default(),
             )

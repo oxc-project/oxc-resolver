@@ -552,10 +552,15 @@ impl ResolverImpl {
         {
             let subpath = if rest.is_empty() { ".".to_string() } else { format!(".{rest}") };
 
-            for exports in pkg.exports_fields(&self.options.exports_fields) {
-                if let Ok(Some(path)) =
-                    self.package_exports_resolve(&pkg_dir, &subpath, &exports, None, ctx)
-                {
+            for (exports, has_mixed_keys) in pkg.exports_fields(&self.options.exports_fields) {
+                if let Ok(Some(path)) = self.package_exports_resolve(
+                    &pkg_dir,
+                    &subpath,
+                    &exports,
+                    has_mixed_keys,
+                    None,
+                    ctx,
+                ) {
                     // Try to resolve the ESM match (file may need extension)
                     if let Some(resolved) = self.dts_resolve_esm_match(&path, ctx) {
                         return Ok(Some(resolved));
