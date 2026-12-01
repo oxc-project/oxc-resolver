@@ -179,3 +179,24 @@ fn unparsable_tsconfig_above_the_nearest_one() {
     nearest(&resolver);
     below_nearer(&resolver);
 }
+
+/// Where `extends: "<package>"` finds the config inside the package.
+#[test]
+fn extends_looks_up_a_package() {
+    let resolver = resolver();
+    for (scenario, expected) in [
+        // The `tsconfig` field of `package.json`.
+        ("extends-package-tsconfig-field", "src/a.ts"),
+        // An export under the `require` condition, the one TypeScript uses.
+        ("extends-package-require-only", "src/a.ts"),
+        // Unlike TypeScript: the `main` field of `package.json`,
+        ("extends-package-main-field", "src/a.ts"),
+        // and `import` first when a package exports the config under both conditions.
+        ("extends-package-conditions", "esm/a.ts"),
+    ] {
+        let dir = conformance_fixture(scenario);
+        let resolved_path =
+            resolver.resolve_file(dir.join("src/b.ts"), "@/a").map(|r| r.full_path());
+        assert_eq!(resolved_path, Ok(dir.join(expected)), "{scenario}");
+    }
+}

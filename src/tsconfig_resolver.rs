@@ -10,6 +10,14 @@ use crate::{
     tsconfig::TsconfigCacheable,
 };
 
+/// The conditions an `extends` target is looked up with in a package's `exports` and `imports`.
+const EXTENDS_CONDITION_NAMES: [&str; 2] = ["node", "import"];
+
+/// The conditions TypeScript looks up an `extends` target with.
+///
+/// Used when [EXTENDS_CONDITION_NAMES] find nothing, so that what they find does not change.
+const EXTENDS_CONDITION_NAMES_TYPESCRIPT: [&str; 3] = ["require", "types", "node"];
+
 #[derive(Default)]
 pub struct TsconfigResolveContext {
     /// The tsconfigs whose `extends` are being loaded, outermost first.
@@ -481,11 +489,15 @@ impl ResolverImpl {
     /// `exports` field) and `#`-prefixed subpath imports (via the package
     /// `imports` field). Both use the same conditions so that, for example,
     /// `extends: "pkg"` and `extends: "#pkg"` agree on which condition wins.
-    fn tsconfig_extends_resolver(&self) -> Self {
+    ///
+    /// A package names its config in the `tsconfig` field of its `package.json`, which is the
+    /// field TypeScript reads. `main` is read after it, which TypeScript does not do.
+    fn tsconfig_extends_resolver(&self, condition_names: &[&str]) -> Self {
         let options = ResolveOptions {
             tsconfig: None,
-            condition_names: vec!["node".into(), "import".into()],
+            condition_names: condition_names.iter().map(ToString::to_string).collect(),
             extensions: vec![".json".into()],
+            main_fields: vec!["tsconfig".into(), "main".into()],
             main_files: vec!["tsconfig".into()],
             #[cfg(feature = "yarn_pnp")]
             yarn_pnp: self.options.yarn_pnp,
@@ -499,6 +511,28 @@ impl ResolverImpl {
         // Extends-resolution never toggles `yarn_pnp`, so reuse the same cache (and thus the
         // same underlying filesystem) rather than rebuilding it.
         Self { options, cache: Arc::clone(&self.cache), alias, fallback }
+    }
+
+    /// Resolves an `extends` target that is looked up in a package, with `resolve`.
+    ///
+    /// [EXTENDS_CONDITION_NAMES] are used first. When the package has nothing for them,
+    /// [EXTENDS_CONDITION_NAMES_TYPESCRIPT] get a try, so a config that TypeScript finds is
+    /// found here too.
+    fn resolve_extends_in_package<T>(
+        &self,
+        resolve: impl Fn(&Self) -> Result<T, ResolveError>,
+    ) -> Result<T, ResolveError> {
+        let result = resolve(&self.tsconfig_extends_resolver(&EXTENDS_CONDITION_NAMES));
+        if matches!(
+            result,
+            Err(ResolveError::PackagePathNotExported { .. }
+                | ResolveError::PackageImportNotDefined(..))
+        ) && let Ok(resolved) =
+            resolve(&self.tsconfig_extends_resolver(&EXTENDS_CONDITION_NAMES_TYPESCRIPT))
+        {
+            return Ok(resolved);
+        }
+        result
     }
 
     fn get_extended_tsconfig_path(
@@ -516,8 +550,14 @@ impl ResolverImpl {
             // path the resolver takes for `require("#config")`.
             Some(b'#') => {
                 let resolved = self
-                    .tsconfig_extends_resolver()
-                    .load_package_imports(directory, specifier, Some(tsconfig), &mut Ctx::default())
+                    .resolve_extends_in_package(|resolver| {
+                        resolver.load_package_imports(
+                            directory,
+                            specifier,
+                            Some(tsconfig),
+                            &mut Ctx::default(),
+                        )
+                    })
                     .map_err(|err| match err {
                         ResolveError::PackageImportNotDefined(..) | ResolveError::NotFound(..) => {
                             ResolveError::TsconfigNotFound(PathBuf::from(specifier))
@@ -529,14 +569,15 @@ impl ResolverImpl {
                     .ok_or_else(|| ResolveError::TsconfigNotFound(PathBuf::from(specifier)))
             }
             _ => self
-                .tsconfig_extends_resolver()
-                .load_bare_package(
-                    directory,
-                    specifier,
-                    /* use_package_map */ true,
-                    None,
-                    &mut Ctx::default(),
-                )
+                .resolve_extends_in_package(|resolver| {
+                    resolver.load_bare_package(
+                        directory,
+                        specifier,
+                        /* use_package_map */ true,
+                        None,
+                        &mut Ctx::default(),
+                    )
+                })
                 .map(|p| self.extended_package_tsconfig_path(&p))
                 .map_err(|err| match err {
                     ResolveError::NotFound(_) => {

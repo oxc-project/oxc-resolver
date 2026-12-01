@@ -1,0 +1,9 @@
+{
+  "description": "`extends` finds a config that a package exports under the `require` condition only.",
+  "checks": [
+    {
+      "importer": "src/b.ts",
+      "specifier": "@/a"
+    }
+  ]
+}
