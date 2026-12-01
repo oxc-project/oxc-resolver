@@ -89,3 +89,28 @@ test("gives a file no tsconfig lists the nearest tsconfig, unless discovery is s
   // Any other string has always meant `'auto'`.
   assert.equal(resolve("automatic"), join(dir, "lib", "x.ts"));
 });
+
+test("applies customConditions and moduleSuffixes of the tsconfig", () => {
+  const conformanceDir = join(fixturesDir, "..", "tsconfig-conformance");
+  const resolver = new ResolverFactory({ tsconfig: "auto", extensions: [".ts"] });
+
+  const conditions = join(conformanceDir, "custom-conditions");
+  const conditionsImporter = join(conditions, "src", "main.ts");
+  assert.deepEqual(
+    resolver.findTsconfigSync(conditionsImporter).tsconfig.compilerOptions.customConditions,
+    ["source"],
+  );
+  const source = join(conditions, "node_modules", "dep", "source.ts");
+  assert.equal(resolver.resolveFileSync(conditionsImporter, "dep").path, source);
+  assert.equal(resolver.resolveDtsSync(conditionsImporter, "dep").path, source);
+
+  const suffixes = join(conformanceDir, "module-suffixes");
+  const suffixesImporter = join(suffixes, "src", "main.ts");
+  assert.deepEqual(
+    resolver.findTsconfigSync(suffixesImporter).tsconfig.compilerOptions.moduleSuffixes,
+    [".ios", ""],
+  );
+  const ios = join(suffixes, "src", "util.ios.ts");
+  assert.equal(resolver.resolveFileSync(suffixesImporter, "./util").path, ios);
+  assert.equal(resolver.resolveDtsSync(suffixesImporter, "./util").path, ios);
+});

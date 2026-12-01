@@ -1,10 +1,25 @@
 {
-  "description": "`customConditions` are added to the conditions used for package `exports` (#1341).",
+  "description": "`customConditions` are added to the conditions that match in the `exports` and `imports` of a `package.json`. A tsconfig inherits them, replaces them, or clears them with `null` (#1341).",
   "checks": [
     {
       "importer": "src/main.ts",
-      "specifier": "dep",
-      "todo": "#1341: customConditions is not applied"
+      "specifier": "dep"
+    },
+    {
+      "importer": "src/main.ts",
+      "specifier": "#internal"
+    },
+    {
+      "importer": "inherited/main.ts",
+      "specifier": "dep"
+    },
+    {
+      "importer": "overridden/main.ts",
+      "specifier": "dep"
+    },
+    {
+      "importer": "cleared/main.ts",
+      "specifier": "dep"
     }
   ]
 }

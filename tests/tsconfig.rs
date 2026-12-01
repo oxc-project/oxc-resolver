@@ -557,3 +557,122 @@ fn explicit_null_is_not_inherited() {
         assert_eq!(resolved, expected, "{scenario} {importer}");
     }
 }
+
+#[test]
+fn module_suffixes_from_tsconfig() {
+    let resolver = Resolver::new(ResolveOptions {
+        extensions: vec![".ts".into(), ".tsx".into(), ".d.ts".into()],
+        tsconfig: Some(TsconfigDiscovery::Auto),
+        ..ResolveOptions::default()
+    });
+    let dir = conformance_fixture("module-suffixes");
+
+    #[rustfmt::skip]
+    let cases = [
+        // `moduleSuffixes: [".ios", ""]`: the suffix goes before the extension,
+        ("src/main.ts", "./util", Some("src/util.ios.ts")),
+        ("src/main.ts", "./util.ts", Some("src/util.ios.ts")),
+        ("src/main.ts", "./decl", Some("src/decl.ios.d.ts")),
+        ("src/main.ts", "./directory", Some("src/directory/index.ios.ts")),
+        // also for the `main` and the `exports` of a package.
+        ("src/main.ts", "main-pkg", Some("node_modules/main-pkg/lib/index.ios.ts")),
+        ("src/main.ts", "exports-pkg", Some("node_modules/exports-pkg/src/index.ios.ts")),
+        // `""` is the file without a suffix.
+        ("src/main.ts", "./plain", Some("src/plain.ts")),
+        // Every suffix is tried with an extension before the next extension is.
+        ("src/main.ts", "./order", Some("src/order.ts")),
+        // A tsconfig inherits the suffixes, replaces them, or clears them with `null`.
+        ("inherited/src/main.ts", "./thing", Some("inherited/src/thing.ios.ts")),
+        ("overridden/src/main.ts", "./thing", Some("overridden/src/thing.native.ts")),
+        ("cleared/src/main.ts", "./thing", Some("cleared/src/thing.ts")),
+        // `moduleSuffixes: [".native"]`: without `""`, the file without a suffix is not found.
+        ("no-empty-suffix/src/main.ts", "./suffixed", Some("no-empty-suffix/src/suffixed.native.ts")),
+        ("no-empty-suffix/src/main.ts", "./plain", None),
+    ];
+    for (importer, specifier, expected) in cases {
+        let path = resolver.resolve_file(dir.join(importer), specifier).map(|r| r.full_path());
+        let expected = expected
+            .map(|expected| dir.join(expected))
+            .ok_or_else(|| ResolveError::NotFound(specifier.into()));
+        assert_eq!(path, expected, "{importer} {specifier}");
+
+        // Declaration files are resolved with the same suffixes.
+        let path = resolver.resolve_dts(dir.join(importer), specifier).map(|r| r.full_path());
+        assert_eq!(path, expected, "resolve_dts {importer} {specifier}");
+    }
+
+    // A file TypeScript does not resolve is found by its own name, with or without `""`.
+    let importer = dir.join("no-empty-suffix/src/main.ts");
+    let path = resolver.resolve_file(importer, "./style.css").map(|r| r.full_path());
+    assert_eq!(path, Ok(dir.join("no-empty-suffix/src/style.css")));
+
+    // A tsconfig that is configured applies to `resolve` too.
+    let manual = Resolver::new(ResolveOptions {
+        extensions: vec![".ts".into()],
+        tsconfig: Some(TsconfigDiscovery::Manual(TsconfigOptions {
+            config_file: dir.join("tsconfig.json"),
+            references: TsconfigReferences::Auto,
+        })),
+        ..ResolveOptions::default()
+    });
+    let path = manual.resolve(dir.join("src"), "./util").map(|r| r.full_path());
+    assert_eq!(path, Ok(dir.join("src/util.ios.ts")));
+    let path = manual.resolve_dts(dir.join("src/main.ts"), "./util").map(|r| r.full_path());
+    assert_eq!(path, Ok(dir.join("src/util.ios.ts")));
+}
+
+#[test]
+fn custom_conditions_from_tsconfig() {
+    let new_resolver = |alias_fields| {
+        Resolver::new(ResolveOptions {
+            extensions: vec![".ts".into()],
+            tsconfig: Some(TsconfigDiscovery::Auto),
+            alias_fields,
+            ..ResolveOptions::default()
+        })
+    };
+    let resolver = new_resolver(vec![]);
+    let dir = conformance_fixture("custom-conditions");
+
+    #[rustfmt::skip]
+    let cases = [
+        // `customConditions: ["source"]` matches in `exports` and in `imports`.
+        ("src/main.ts", "dep", "node_modules/dep/source.ts"),
+        ("src/main.ts", "#internal", "src/internal.source.ts"),
+        // A tsconfig inherits the conditions, replaces them, or clears them with `null`.
+        ("inherited/main.ts", "dep", "node_modules/dep/source.ts"),
+        ("overridden/main.ts", "dep", "node_modules/dep/other.ts"),
+        ("cleared/main.ts", "dep", "node_modules/dep/default.ts"),
+    ];
+    for (importer, specifier, expected) in cases {
+        let path = resolver.resolve_file(dir.join(importer), specifier).map(|r| r.full_path());
+        assert_eq!(path, Ok(dir.join(expected)), "{importer} {specifier}");
+
+        // Declaration files are resolved with the same conditions.
+        let path = resolver.resolve_dts(dir.join(importer), specifier).map(|r| r.full_path());
+        assert_eq!(path, Ok(dir.join(expected)), "resolve_dts {importer} {specifier}");
+    }
+
+    // The conditions still apply after the `browser` field of a package sends the resolve
+    // somewhere else: `browser-pkg` is `dep` there.
+    let path = new_resolver(vec![vec!["browser".into()]])
+        .resolve_file(dir.join("src/main.ts"), "browser-pkg")
+        .map(|r| r.full_path());
+    assert_eq!(path, Ok(dir.join("node_modules/dep/source.ts")));
+
+    // The error for a package that exports nothing under them names them.
+    let error = resolver.resolve_file(dir.join("src/main.ts"), "no-match").unwrap_err();
+    let ResolveError::PackagePathNotExported { conditions, .. } = error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(conditions.names(), ["source"]);
+}
+
+#[test]
+fn resolve_dts_discovers_the_tsconfig() {
+    let dir = conformance_fixture("out-dir-inherited");
+    for resolver in [resolver(), strict_resolver()] {
+        let path = resolver.resolve_dts(dir.join("src/b.ts"), "@/a").map(|r| r.full_path());
+        assert_eq!(path, Ok(dir.join("src/a.ts")));
+    }
+}

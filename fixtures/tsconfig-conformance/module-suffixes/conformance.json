@@ -1,10 +1,57 @@
 {
-  "description": "`moduleSuffixes` are tried in order before the bare file name (#1393).",
+  "description": "`moduleSuffixes` are tried in order before the extension of every file that is looked up: a relative import with or without an extension, an index file, a declaration file, the `main` and the `exports` of a package. The file itself is only looked up when `\"\"` is listed. Extensions are tried before suffixes (#1393).",
   "checks": [
     {
       "importer": "src/main.ts",
-      "specifier": "./util",
-      "todo": "#1393: moduleSuffixes is not applied"
+      "specifier": "./util"
+    },
+    {
+      "importer": "src/main.ts",
+      "specifier": "./util.ts"
+    },
+    {
+      "importer": "src/main.ts",
+      "specifier": "./plain"
+    },
+    {
+      "importer": "src/main.ts",
+      "specifier": "./directory"
+    },
+    {
+      "importer": "src/main.ts",
+      "specifier": "./decl"
+    },
+    {
+      "importer": "src/main.ts",
+      "specifier": "./order"
+    },
+    {
+      "importer": "src/main.ts",
+      "specifier": "main-pkg"
+    },
+    {
+      "importer": "src/main.ts",
+      "specifier": "exports-pkg"
+    },
+    {
+      "importer": "inherited/src/main.ts",
+      "specifier": "./thing"
+    },
+    {
+      "importer": "overridden/src/main.ts",
+      "specifier": "./thing"
+    },
+    {
+      "importer": "cleared/src/main.ts",
+      "specifier": "./thing"
+    },
+    {
+      "importer": "no-empty-suffix/src/main.ts",
+      "specifier": "./plain"
+    },
+    {
+      "importer": "no-empty-suffix/src/main.ts",
+      "specifier": "./suffixed"
     }
   ]
 }

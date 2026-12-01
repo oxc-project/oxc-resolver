@@ -357,6 +357,7 @@ impl ResolverImpl {
         ctx: &mut Ctx,
     ) -> Result<Resolution, ResolveError> {
         ctx.with_fully_specified(self.options.fully_specified);
+        ctx.tsconfig_module_options = tsconfig.and_then(TsConfig::module_options).cloned();
 
         let cached_path = self.cache.value(path);
         let cached_path = self.require(&cached_path, specifier, tsconfig, ctx)?;
@@ -1089,10 +1090,78 @@ impl ResolverImpl {
         if let Some(path) = self.load_browser_field_or_alias(cached_path, tsconfig, ctx)? {
             return Ok(Some(path));
         }
-        if self.is_file(cached_path, ctx) && self.check_restrictions(cached_path.path()) {
-            return Ok(Some(cached_path.clone()));
+        Ok(self.load_file(cached_path, ctx))
+    }
+
+    /// X is a file. With the `moduleSuffixes` of a tsconfig, the file is X with one of the
+    /// suffixes in its name.
+    fn load_file(&self, cached_path: &CachedPath, ctx: &mut Ctx) -> Option<CachedPath> {
+        if ctx.tsconfig_module_options.is_some() {
+            return self.load_file_with_tsconfig(cached_path, ctx);
         }
-        Ok(None)
+        (self.is_file(cached_path, ctx) && self.check_restrictions(cached_path.path()))
+            .then(|| cached_path.clone())
+    }
+
+    /// [Self::load_file] for a resolve whose tsconfig has `customConditions` or
+    /// `moduleSuffixes`. Few do, so this is kept out of the way of the others.
+    #[cold]
+    #[inline(never)]
+    fn load_file_with_tsconfig(
+        &self,
+        cached_path: &CachedPath,
+        ctx: &mut Ctx,
+    ) -> Option<CachedPath> {
+        let options = ctx.module_suffixes();
+        let mut is_file =
+            |path: &CachedPath| self.is_file(path, ctx) && self.check_restrictions(path.path());
+        if let Some(options) = options {
+            return self
+                .module_suffix_candidates(cached_path, &options.module_suffixes)
+                .find(|candidate| is_file(candidate));
+        }
+        is_file(cached_path).then(|| cached_path.clone())
+    }
+
+    /// The files to look for in place of `cached_path`, in this order: one for each of the
+    /// `suffixes`, with the suffix before the extension. `""` is the file as it is, which is
+    /// not looked for when `""` is not listed.
+    ///
+    /// This is TypeScript's `tryFile`, for the files TypeScript resolves. A file with any
+    /// other extension, or with none, is looked for as it is.
+    pub(crate) fn module_suffix_candidates<'a>(
+        &'a self,
+        cached_path: &'a CachedPath,
+        suffixes: &'a [String],
+    ) -> impl Iterator<Item = CachedPath> + 'a {
+        // The order TypeScript removes an extension in, so that `.d.ts` is found before `.ts`.
+        const EXTENSIONS: [&str; 12] = [
+            ".d.ts", ".d.mts", ".d.cts", ".mjs", ".mts", ".cjs", ".cts", ".ts", ".js", ".tsx",
+            ".jsx", ".json",
+        ];
+        let path = cached_path.path().as_os_str().as_encoded_bytes();
+        let extension =
+            EXTENSIONS.into_iter().find(|extension| path.ends_with(extension.as_bytes()));
+        let stem = extension.map(|extension| {
+            // SAFETY: the bytes that are left end right before an ASCII `.`, so they are split
+            // next to a valid non-empty UTF-8 substring, as `from_encoded_bytes_unchecked`
+            // asks for.
+            let stem = unsafe {
+                OsStr::from_encoded_bytes_unchecked(&path[..path.len() - extension.len()])
+            };
+            (self.cache.value(Path::new(stem)), extension)
+        });
+        // Without an extension to put a suffix before, the file is the only candidate.
+        let suffixes = if stem.is_some() { suffixes } else { &[] };
+        let as_it_is = stem.is_none().then(|| cached_path.clone());
+        as_it_is.into_iter().chain(suffixes.iter().filter_map(move |suffix| {
+            let (stem, extension) = stem.as_ref()?;
+            Some(if suffix.is_empty() {
+                cached_path.clone()
+            } else {
+                stem.add_extension(suffix, &self.cache).add_extension(extension, &self.cache)
+            })
+        }))
     }
 
     fn load_node_modules(
@@ -1591,10 +1660,8 @@ impl ResolverImpl {
                                 // 1. Return the URL resolution of main in packageURL.
                                 let cached_path =
                                     cached_path.normalize_with(main_field, &self.cache);
-                                if self.is_file(&cached_path, ctx)
-                                    && self.check_restrictions(cached_path.path())
-                                {
-                                    return Ok(Some(cached_path));
+                                if let Some(path) = self.load_file(&cached_path, ctx) {
+                                    return Ok(Some(path));
                                 }
                             }
                         }
@@ -1712,7 +1779,7 @@ impl ResolverImpl {
             subpath: subpath.to_string(),
             package_path: package_url.path().to_path_buf(),
             package_json_path: package_url.path().join("package.json"),
-            conditions: self.options.condition_names.clone().into(),
+            conditions: self.condition_names(ctx),
         })
     }
 
@@ -1978,8 +2045,10 @@ impl ResolverImpl {
             for (key, target_value) in target.iter() {
                 // 1. If p equals "default" or conditions contains an entry for p, then
                 // TypeScript also matches versioned types conditions like `types@>=5.2`.
+                // So do the `customConditions` of the tsconfig.
                 if key == "default"
                     || conditions.iter().any(|condition| condition == key)
+                    || ctx.is_custom_condition(key)
                     || self.is_applicable_versioned_types_key(conditions, key)
                 {
                     // 1. Let targetValue be the value of the p property in target.
@@ -2013,7 +2082,7 @@ impl ResolverImpl {
                     subpath: pattern_match.unwrap_or(".").to_string(),
                     package_path: package_url.path().to_path_buf(),
                     package_json_path: package_url.path().join("package.json"),
-                    conditions: self.options.condition_names.clone().into(),
+                    conditions: self.condition_names(ctx),
                 });
             }
             // 2. For each item targetValue in target, do
@@ -2052,6 +2121,19 @@ impl ResolverImpl {
         // 4. Otherwise, if target is null, return null.
         Ok(None)
         // 5. Otherwise throw an Invalid Package Target error.
+    }
+
+    /// The conditions that match in `exports` and `imports`, for an error message.
+    fn condition_names(&self, ctx: &Ctx) -> error::ConditionNames {
+        let mut conditions = self.options.condition_names.clone();
+        if let Some(options) = &ctx.tsconfig_module_options {
+            for condition in &options.custom_conditions {
+                if !conditions.contains(condition) {
+                    conditions.push(condition.clone());
+                }
+            }
+        }
+        conditions.into()
     }
 
     // Returns (module, subpath)

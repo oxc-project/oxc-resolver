@@ -72,6 +72,8 @@ pub struct TsconfigCompilerOptions {
     pub declaration_dir: Option<String>,
     pub resolve_json_module: Option<bool>,
     pub check_js: Option<bool>,
+    pub custom_conditions: Option<Vec<String>>,
+    pub module_suffixes: Option<Vec<String>>,
 }
 
 impl From<&CompilerOptions> for TsconfigCompilerOptions {
@@ -113,6 +115,8 @@ impl From<&CompilerOptions> for TsconfigCompilerOptions {
                 .map(|path| path.to_string_lossy().into_owned()),
             resolve_json_module: options.resolve_json_module,
             check_js: options.check_js,
+            custom_conditions: options.custom_conditions.clone(),
+            module_suffixes: options.module_suffixes.clone(),
         }
     }
 }
