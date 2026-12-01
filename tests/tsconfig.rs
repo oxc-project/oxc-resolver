@@ -407,6 +407,27 @@ fn include_and_exclude_follow_typescript() {
     }
 }
 
+/// A file may be given with a `.` or a `..` in its path, or with a separator too many. It is
+/// the file that `files` and `include` list under its plain path.
+#[test]
+fn importer_path_is_normalized() {
+    #[rustfmt::skip]
+    let cases = [
+        // `files: ["src/main.ts"]`
+        ("files-list", ["src/main.ts", "src/./main.ts", "./src/main.ts", "src//main.ts", "shared/../src/main.ts"], "shared/a.ts"),
+        // No `include`, which is `**/*`.
+        ("out-dir-inherited", ["src/b.ts", "src/./b.ts", "./src/b.ts", "src//b.ts", "dist/../src/b.ts"], "src/a.ts"),
+    ];
+    for (scenario, importers, expected) in cases {
+        let dir = conformance_fixture(scenario);
+        for importer in importers {
+            let path =
+                strict_resolver().resolve_file(dir.join(importer), "@/a").map(|r| r.full_path());
+            assert_eq!(path, Ok(dir.join(expected)), "{scenario} {importer}");
+        }
+    }
+}
+
 /// A configured tsconfig may be given as a path relative to the working directory. Its
 /// `include`, and that of the tsconfigs it references, still match the importing files, whose
 /// paths are absolute.

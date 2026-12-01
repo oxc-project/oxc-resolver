@@ -195,7 +195,18 @@ impl ResolverImpl {
         cached_path
             .resolved_tsconfig
             .get_or_try_init(|| {
-                let tsconfig = self.find_tsconfig_impl(cached_path)?;
+                // Like TypeScript, look for the project of the normalized path: `src/./a.ts`
+                // is the file that `files` and `include` list as `src/a.ts`.
+                let tsconfig = match normalized_path(cached_path.path()) {
+                    Some(path) => {
+                        let cached_path = self.cache.value(&path);
+                        cached_path
+                            .resolved_tsconfig
+                            .get_or_try_init(|| self.find_tsconfig_impl(&cached_path))
+                            .cloned()?
+                    }
+                    None => self.find_tsconfig_impl(cached_path)?,
+                };
                 tracing::debug!(path = %cached_path, ret = ?tsconfig);
                 Ok(tsconfig)
             })
@@ -722,4 +733,28 @@ impl ResolverImpl {
         }
         path.to_path_buf()
     }
+}
+
+/// `path` without its `.` and `..` components and its repeated separators, when it has any.
+fn normalized_path(path: &Path) -> Option<PathBuf> {
+    let is_separator = |byte: &u8| *byte == b'/' || (cfg!(windows) && *byte == b'\\');
+    let bytes = path.as_os_str().as_encoded_bytes();
+    // A path may end with a separator.
+    let bytes = match bytes.split_last() {
+        Some((last, bytes)) if is_separator(last) => bytes,
+        _ => bytes,
+    };
+    let is_redundant = bytes.split(is_separator).enumerate().any(|(index, component)| {
+        match component {
+            b"." | b".." => true,
+            // A separator that follows one. A Windows path may begin with two (`\\?\C:\`,
+            // `\\server\share`).
+            b"" => index > 1,
+            _ => false,
+        }
+    });
+    // A path that is left the way it was is not looked up under another one.
+    is_redundant
+        .then(|| path.normalize())
+        .filter(|normalized| normalized.as_os_str() != path.as_os_str())
 }
