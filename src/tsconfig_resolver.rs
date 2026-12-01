@@ -533,9 +533,10 @@ impl ResolverImpl {
             }
         }
         // Per TypeScript spec, when the `extends` field is an array later configurations take
-        // precedence over earlier ones. Since `TsConfig::extend_tsconfig` only fills `None`
-        // fields, iterate in reverse so that the last base sets fields first and earlier bases
-        // can no longer override them — net effect: later wins.
+        // precedence over earlier ones. Since `TsConfig::extend_tsconfig` only fills the fields
+        // that are not settled yet, iterate in reverse so that the last base settles fields
+        // first, with a value or with `null`, and earlier bases can no longer override them —
+        // net effect: later wins.
         for base in bases.iter().rev() {
             tsconfig.extend_tsconfig(base);
         }

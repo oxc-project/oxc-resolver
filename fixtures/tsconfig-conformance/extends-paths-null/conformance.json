@@ -3,8 +3,7 @@
   "checks": [
     {
       "importer": "src/b.ts",
-      "specifier": "@/a",
-      "todo": "an explicit null does not clear an inherited option"
+      "specifier": "@/a"
     }
   ]
 }

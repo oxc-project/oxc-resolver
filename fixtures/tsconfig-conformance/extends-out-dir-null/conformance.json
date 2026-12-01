@@ -1,0 +1,9 @@
+{
+  "description": "An `outDir` that is set to `null` is not inherited, so it is not excluded from the project either.",
+  "checks": [
+    {
+      "importer": "dist/gen.ts",
+      "specifier": "@/a"
+    }
+  ]
+}

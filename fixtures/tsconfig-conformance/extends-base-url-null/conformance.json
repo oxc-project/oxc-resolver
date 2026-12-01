@@ -1,0 +1,9 @@
+{
+  "description": "With the inherited `baseUrl` set to `null`, the inherited `paths` are relative to the tsconfig that declares them.",
+  "checks": [
+    {
+      "importer": "src/b.ts",
+      "specifier": "@/a"
+    }
+  ]
+}

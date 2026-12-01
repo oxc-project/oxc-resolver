@@ -1,0 +1,13 @@
+{
+  "description": "`compilerOptions` and `references` set to `null` read as if the key was not there.",
+  "checks": [
+    {
+      "importer": "options/b.ts",
+      "specifier": "@/a"
+    },
+    {
+      "importer": "references/b.ts",
+      "specifier": "@/a"
+    }
+  ]
+}

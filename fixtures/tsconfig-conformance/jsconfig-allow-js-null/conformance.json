@@ -1,0 +1,19 @@
+{
+  "description": "`allowJs` set to `null` in a `jsconfig.json` gives up the default of a `jsconfig.json` only when it extends another tsconfig: TypeScript looks at `null` when it merges what a tsconfig extends, and nowhere else.",
+  "checks": [
+    {
+      "importer": "alone/src/a.js",
+      "specifier": "@/b"
+    },
+    {
+      "importer": "extending/src/a.js",
+      "specifier": "@/b",
+      "deviation": {
+        "auto": {
+          "resolved": "extending/src/b.js",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    }
+  ]
+}
