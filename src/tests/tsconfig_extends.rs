@@ -6,7 +6,10 @@
 use std::path::Path;
 
 use super::manual_tsconfig;
-use crate::{ResolveError, ResolveOptions, Resolver, SpecifierError, TsConfig, TsconfigReferences};
+use crate::{
+    ResolveError, ResolveOptions, Resolver, SpecifierError, TsConfig, TsconfigReferences,
+    tsconfig::BuiltPathsCache,
+};
 
 #[test]
 fn test_extend_tsconfig() {
@@ -164,13 +167,14 @@ fn test_extend_tsconfig_no_override_existing() {
     })
     .to_string();
 
-    let parent_tsconfig =
-        TsConfig::parse(true, parent_path, parent_path, parent_config).unwrap().build();
+    let parent_tsconfig = TsConfig::parse(true, parent_path, parent_path, parent_config)
+        .unwrap()
+        .build(&BuiltPathsCache::default());
     let mut child_tsconfig = TsConfig::parse(true, child_path, child_path, child_config).unwrap();
 
     // Perform the extension
     child_tsconfig.extend_tsconfig(&parent_tsconfig);
-    let child_built = child_tsconfig.build();
+    let child_built = child_tsconfig.build(&BuiltPathsCache::default());
 
     let compiler_options = &child_built.compiler_options;
 
