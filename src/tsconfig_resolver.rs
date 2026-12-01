@@ -172,7 +172,8 @@ impl ResolverImpl {
         path: P,
     ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
         let path = path.as_ref().to_string_lossy();
-        let specifier = Specifier::parse(path.as_ref()).map_err(ResolveError::Specifier)?;
+        let specifier =
+            Specifier::parse_file_path(path.as_ref()).map_err(ResolveError::Specifier)?;
         let path = Path::new(specifier.path());
         let cached_path = self.cache.value(path);
         self.find_tsconfig_tracing(&cached_path)
