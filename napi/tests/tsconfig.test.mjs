@@ -56,9 +56,36 @@ test("returns supported compiler options", () => {
 
 test("returns null when no tsconfig exists", () => {
   const resolver = new ResolverFactory({ tsconfig: "auto" });
+  // No directory above this file has a `tsconfig.json`.
   const result = resolver.findTsconfigSync(
-    join(fixturesDir, "..", "integration", "misc", "index.js"),
+    join(fixturesDir, "..", "enhanced-resolve", "test", "fixtures", "a.js"),
   );
 
   assert.isNull(result);
+});
+
+test("returns null in strict mode when no tsconfig lists the file", () => {
+  // `fixtures/integration/tsconfig.json` does not have `allowJs`, so it does not list the file.
+  const file = join(fixturesDir, "..", "integration", "misc", "index.js");
+
+  assert.isNull(new ResolverFactory({ tsconfig: "auto-strict" }).findTsconfigSync(file));
+  // By default the file gets the nearest tsconfig.
+  assert.deepEqual(
+    new ResolverFactory({ tsconfig: "auto" }).findTsconfigSync(file).tsconfigFilePaths,
+    [join(fixturesDir, "..", "integration", "tsconfig.json")],
+  );
+});
+
+test("gives a file no tsconfig lists the nearest tsconfig, unless discovery is strict", () => {
+  // `tsconfig.json` has `include: ["src"]`, and the importer is `scripts/tool.ts`.
+  const dir = join(fixturesDir, "..", "tsconfig-conformance", "imported-outside-include");
+  const importer = join(dir, "scripts", "tool.ts");
+  const options = { extensions: [".ts"] };
+  const resolve = (tsconfig) =>
+    new ResolverFactory({ ...options, tsconfig }).resolveFileSync(importer, "@/x").path;
+
+  assert.equal(resolve("auto"), join(dir, "lib", "x.ts"));
+  assert.isUndefined(resolve("auto-strict"));
+  // Any other string has always meant `'auto'`.
+  assert.equal(resolve("automatic"), join(dir, "lib", "x.ts"));
 });

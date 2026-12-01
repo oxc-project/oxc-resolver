@@ -4,6 +4,9 @@
     {
       "importer": "src/lib.min.js",
       "specifier": "@/a",
+      "todo": {
+        "auto-strict": "#1324: wildcards also match `.min.js` files"
+      },
       "deviation": {
         "auto": {
           "resolved": "src/a.ts",

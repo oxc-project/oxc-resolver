@@ -5,10 +5,8 @@
       "importer": "src/b.ts",
       "specifier": "@/a",
       "deviation": {
-        "auto": {
-          "resolved": "esm/a.ts",
-          "reason": "extends prefers the import condition when a package exports both"
-        }
+        "resolved": "esm/a.ts",
+        "reason": "extends prefers the import condition when a package exports both"
       }
     }
   ]

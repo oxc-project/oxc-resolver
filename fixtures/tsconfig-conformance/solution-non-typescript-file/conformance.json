@@ -1,0 +1,29 @@
+{
+  "description": "TypeScript has no project for a file it does not compile: a `.svelte` file, or a `.js` file without `allowJs`. The default mode gives it the referenced project whose `include` covers it rather than the solution tsconfig.",
+  "checks": [
+    {
+      "importer": "src/main.ts",
+      "specifier": "@/a"
+    },
+    {
+      "importer": "src/App.svelte",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode gives a file TypeScript does not compile the referenced project that lists the files around it"
+        }
+      }
+    },
+    {
+      "importer": "src/legacy.js",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode gives a file TypeScript does not compile the referenced project that lists the files around it"
+        }
+      }
+    }
+  ]
+}

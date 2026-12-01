@@ -302,6 +302,10 @@ impl ResolverFactory {
                 .tsconfig
                 .map(|value| -> napi::Result<_> {
                     match value {
+                        Either::A(mode) if mode == "auto-strict" => {
+                            Ok(TsconfigDiscovery::AutoStrict)
+                        }
+                        // Any other string has always meant `'auto'`.
                         Either::A(_) => Ok(TsconfigDiscovery::Auto),
                         Either::B(options) => {
                             Ok(TsconfigDiscovery::Manual(TsconfigOptions::try_from(options)?))

@@ -23,6 +23,15 @@ fn resolver() -> Resolver {
     })
 }
 
+/// [resolver] with strict discovery.
+fn strict_resolver() -> Resolver {
+    Resolver::new(ResolveOptions {
+        extensions: vec![".ts".into()],
+        tsconfig: Some(TsconfigDiscovery::AutoStrict),
+        ..ResolveOptions::default()
+    })
+}
+
 /// `link` is a symlink to `real`. An importer below `link` is matched against `files`, `include`
 /// and `exclude` under the path it was given, so those are anchored at the directory each
 /// tsconfig was reached through, not at its real directory.
@@ -280,4 +289,68 @@ fn manual_tsconfig_follows_nested_references() {
     // Without an importing file, the `paths` of every project in the graph are tried.
     let resolved_path = resolver.resolve(dir.join("src"), "@owner");
     assert_eq!(resolved_path.map(|r| r.full_path()), owner);
+}
+
+/// A file that no tsconfig lists gets the nearest tsconfig (#1345). TypeScript has such a file
+/// in the project of a file that imports it, which a resolver cannot know. With strict
+/// discovery the file has no tsconfig.
+#[test]
+fn file_no_tsconfig_lists_gets_the_nearest_tsconfig() {
+    #[rustfmt::skip]
+    let cases = [
+        // `tsconfig.json` has `include: ["src"]`.
+        ("imported-outside-include", "scripts/tool.ts", "@/x", "lib/x.ts"),
+        // `tsconfig.json` has `files: []` and references a project that does not list the
+        // importer either. The `paths` are those of `tsconfig.json` itself.
+        ("solution-unowned-file", "stories/story.ts", "@app/util", "src/libs/util.ts"),
+    ];
+    for (scenario, importer, specifier, expected) in cases {
+        let dir = conformance_fixture(scenario);
+        let importer = dir.join(importer);
+
+        let resolved = resolver().resolve_file(&importer, specifier).map(|r| r.full_path());
+        assert_eq!(resolved, Ok(dir.join(expected)), "{scenario}");
+
+        let resolved = strict_resolver().resolve_file(&importer, specifier).map(|r| r.full_path());
+        assert_eq!(resolved, Err(ResolveError::NotFound(specifier.into())), "{scenario} strict");
+    }
+}
+
+/// The nearest tsconfig is the last resort. A tsconfig further up that lists the file comes
+/// first, as it does in TypeScript, whatever the mode.
+#[test]
+fn tsconfig_that_lists_the_file_comes_before_the_nearest_one() {
+    let dir = conformance_fixture("ancestor-config-owns-file");
+    // `app/tsconfig.json` has `include: ["src"]`, `tsconfig.json` includes everything.
+    let importer = dir.join("app/scripts/tool.ts");
+    for resolver in [resolver(), strict_resolver()] {
+        let resolved = resolver.resolve_file(&importer, "@owner").map(|r| r.full_path());
+        assert_eq!(resolved, Ok(dir.join("owner/root.ts")));
+    }
+
+    // No tsconfig lists a `.svelte` file, so this one stays with the nearest tsconfig. The
+    // one further up would list it only if TypeScript compiled it, which does not count.
+    let importer = dir.join("app/scripts/widget.svelte");
+    let resolved = resolver().resolve_file(&importer, "@owner").map(|r| r.full_path());
+    assert_eq!(resolved, Ok(dir.join("app/owner/app.ts")));
+    let resolved = strict_resolver().resolve_file(&importer, "@owner").map(|r| r.full_path());
+    assert_eq!(resolved, Err(ResolveError::NotFound("@owner".into())));
+}
+
+/// `tsconfig.json` only references `tsconfig.app.json`, whose `include: ["src"]` turns the
+/// importers down for their extension alone: a `.svelte` file, and a `.js` file without
+/// `allowJs`. They get `tsconfig.app.json` and its `paths` rather than `tsconfig.json`, which
+/// has none. With strict discovery they have no tsconfig.
+#[test]
+fn file_typescript_does_not_compile_gets_the_project_around_it() {
+    let dir = conformance_fixture("solution-non-typescript-file");
+    for importer in ["src/App.svelte", "src/legacy.js"] {
+        let importer = dir.join(importer);
+
+        let resolved = resolver().resolve_file(&importer, "@/a").map(|r| r.full_path());
+        assert_eq!(resolved, Ok(dir.join("src/a.ts")), "{importer:?}");
+
+        let resolved = strict_resolver().resolve_file(&importer, "@/a").map(|r| r.full_path());
+        assert_eq!(resolved, Err(ResolveError::NotFound("@/a".into())), "{importer:?} strict");
+    }
 }

@@ -5,10 +5,8 @@
       "importer": "src/b.ts",
       "specifier": "@/a",
       "deviation": {
-        "auto": {
-          "resolved": "src/a.ts",
-          "reason": "extends also accepts a directory containing tsconfig.json"
-        }
+        "resolved": "src/a.ts",
+        "reason": "extends also accepts a directory containing tsconfig.json"
       }
     }
   ]

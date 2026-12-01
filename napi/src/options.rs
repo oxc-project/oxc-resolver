@@ -14,8 +14,14 @@ use regress::Regex;
 pub struct NapiResolveOptions {
     /// Discover tsconfig automatically or use the specified tsconfig.json path.
     ///
+    /// * `'auto'`: find the tsconfig of each importing file, starting from the `tsconfig.json`
+    ///   nearest to it. A file that no tsconfig lists in `files` or `include` gets the nearest
+    ///   `tsconfig.json`. This works with `resolveFileSync` and `resolveFileAsync`.
+    /// * `'auto-strict'`: like `'auto'`, but a file that no tsconfig lists gets no tsconfig.
+    /// * `TsconfigOptions`: use the given tsconfig for every importing file.
+    ///
     /// Default `None`
-    #[napi(ts_type = "'auto' | TsconfigOptions")]
+    #[napi(ts_type = "'auto' | 'auto-strict' | TsconfigOptions")]
     pub tsconfig: Option<Either<String, TsconfigOptions>>,
 
     /// Alias for [ResolveOptions::alias] and [ResolveOptions::fallback].

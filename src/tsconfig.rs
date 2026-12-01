@@ -887,10 +887,17 @@ pub enum ExtendsField {
     Multiple(Vec<String>),
 }
 
-#[derive(Clone, Copy)]
-enum GlobPattern<'a> {
-    Pattern(&'a [PathBuf]),
-    All,
+/// How a file matches the `files`, `include` and `exclude` of a tsconfig.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum FileMatch {
+    /// The tsconfig does not list the file.
+    None,
+    /// The tsconfig would list the file if it were one TypeScript compiles. It is turned down
+    /// only for its extension: it is not a TypeScript file, or it is a JavaScript file and
+    /// `allowJs` is off.
+    Relaxed,
+    /// The tsconfig lists the file.
+    Exact,
 }
 
 /// Normalize Windows `\` to `/` for glob matching, without allocating when there's nothing to replace.
@@ -898,15 +905,13 @@ fn to_forward_slashes(s: Cow<'_, str>) -> Cow<'_, str> {
     if s.contains('\\') { Cow::Owned(s.replace('\\', "/")) } else { s }
 }
 
-/// How a file relates to the files a tsconfig lists through `files`, `include` and `exclude`.
+/// Whether a tsconfig that lists a file is the only one to do so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ownership {
-    /// The tsconfig does not list the file.
-    None,
-    /// The tsconfig lists the file, and so does a tsconfig it references, directly or not.
-    /// To TypeScript such a file is a source file of the referenced project.
+    /// A tsconfig it references, directly or not, lists the file too. To TypeScript such a
+    /// file is a source file of the referenced project.
     Shared,
-    /// The tsconfig lists the file and nothing it references does.
+    /// Nothing it references lists the file.
     Direct,
 }
 
@@ -924,19 +929,44 @@ enum Ownership {
 ///
 /// What TypeScript goes by is the program of a project, which also has the files it reaches
 /// through imports. A resolver does not know those, so a tsconfig owns the files it lists.
+///
+/// For a file that no tsconfig lists, a `relaxed` search also keeps a tsconfig that would list
+/// it if it were a file TypeScript compiles ([FileMatch::Relaxed]). It looks for one the same
+/// way, but only in the first tsconfig searched, the nearest one, and what that references: a
+/// file TypeScript does not compile belongs with the project around it, not with a tsconfig
+/// further up that happens to cover the whole directory tree.
 pub struct OwnerSearch<'a> {
     /// The file to find the owner of.
     path: &'a Path,
     /// Loads the tsconfig at a path, with its references.
     load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
+    /// Whether the tsconfigs searched next are also asked if they would list the file.
+    relaxed: bool,
     /// The tsconfig files that do not own the file directly.
     searched: FxHashSet<PathBuf>,
+    /// A tsconfig that lists the file and shares it.
     fallback: Option<Arc<TsConfig>>,
+    /// The first tsconfig that would list the file and owns it by itself.
+    relaxed_owner: Option<Arc<TsConfig>>,
+    /// The first tsconfig that would list the file and shares it.
+    relaxed_fallback: Option<Arc<TsConfig>>,
 }
 
 impl<'a> OwnerSearch<'a> {
-    pub fn new(path: &'a Path, load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>) -> Self {
-        Self { path, load, searched: FxHashSet::default(), fallback: None }
+    pub fn new(
+        path: &'a Path,
+        relaxed: bool,
+        load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
+    ) -> Self {
+        Self {
+            path,
+            load,
+            relaxed,
+            searched: FxHashSet::default(),
+            fallback: None,
+            relaxed_owner: None,
+            relaxed_fallback: None,
+        }
     }
 
     /// Searches `tsconfig` and what it references for the tsconfig that owns the file directly.
@@ -947,10 +977,22 @@ impl<'a> OwnerSearch<'a> {
         let mut current = tsconfig;
         loop {
             if !self.searched.contains(current.path()) {
-                match self.ownership(current) {
-                    Ownership::Direct => return Some(Arc::clone(current)),
-                    Ownership::Shared if fallback.is_none() => fallback = Some(current),
-                    Ownership::Shared | Ownership::None => {}
+                match current.file_match(self.path, self.relaxed) {
+                    FileMatch::Exact => match self.ownership(current, FileMatch::Exact) {
+                        Ownership::Direct => return Some(Arc::clone(current)),
+                        Ownership::Shared if fallback.is_none() => fallback = Some(current),
+                        Ownership::Shared => {}
+                    },
+                    FileMatch::Relaxed if self.relaxed_owner.is_none() => {
+                        match self.ownership(current, FileMatch::Relaxed) {
+                            Ownership::Direct => self.relaxed_owner = Some(Arc::clone(current)),
+                            Ownership::Shared if self.relaxed_fallback.is_none() => {
+                                self.relaxed_fallback = Some(Arc::clone(current));
+                            }
+                            Ownership::Shared => {}
+                        }
+                    }
+                    FileMatch::Relaxed | FileMatch::None => {}
                 }
                 self.searched.insert(current.path().to_path_buf());
                 // A reference that was left out leads back to a tsconfig this search came
@@ -964,24 +1006,26 @@ impl<'a> OwnerSearch<'a> {
         if let Some(fallback) = fallback {
             self.fallback = Some(Arc::clone(fallback));
         }
+        self.relaxed = false;
         None
     }
 
     /// The tsconfig to use when no tsconfig owns the file directly: one that shares it with a
-    /// tsconfig it references.
+    /// tsconfig it references, and failing that one found by the relaxed search.
     pub fn into_fallback(self) -> Option<Arc<TsConfig>> {
-        self.fallback
+        self.fallback.or(self.relaxed_owner).or(self.relaxed_fallback)
     }
 
-    fn ownership(&self, tsconfig: &Arc<TsConfig>) -> Ownership {
-        let lists_file = |tsconfig: &TsConfig| tsconfig.is_file_included_in_tsconfig(self.path);
-        if !lists_file(tsconfig) {
-            return Ownership::None;
-        }
+    /// Whether `tsconfig`, which matches the file as `file_match`, is the only tsconfig to do
+    /// so among those it can reach through `references`.
+    fn ownership(&self, tsconfig: &Arc<TsConfig>, file_match: FileMatch) -> Ownership {
+        let relaxed = file_match == FileMatch::Relaxed;
+        let matches_file =
+            |tsconfig: &TsConfig| tsconfig.file_match(self.path, relaxed) >= file_match;
         let shared = if tsconfig.in_reference_cycle {
-            self.any_referenced_tsconfig_in_cycle(tsconfig, lists_file)
+            self.any_referenced_tsconfig_in_cycle(tsconfig, matches_file)
         } else {
-            tsconfig.any_referenced_tsconfig(lists_file)
+            tsconfig.any_referenced_tsconfig(matches_file)
         };
         if shared { Ownership::Shared } else { Ownership::Direct }
     }
@@ -1016,59 +1060,69 @@ impl<'a> OwnerSearch<'a> {
 
 /// Tsconfig resolver
 impl TsConfig {
-    fn is_file_included_in_tsconfig(&self, path: &Path) -> bool {
+    /// How `path` matches the `files`, `include` and `exclude` of this tsconfig.
+    ///
+    /// [FileMatch::Relaxed] is only looked for when `relaxed` is set.
+    fn file_match(&self, path: &Path, relaxed: bool) -> FileMatch {
         // 1. Check files array (highest priority - overrides exclude)
         if self.files.as_ref().is_some_and(|files| files.iter().any(|file| Path::new(file) == path))
         {
-            return true;
+            return FileMatch::Exact;
         }
-        // 2. Reject non-program inputs: a `.js`-family file with `allowJs` off
-        //    (even if a glob names `.js`), or an extensionless path
-        if self.is_extensionless_or_uncompiled_js(path) {
-            return false;
+        // 2. A `.js`-family file with `allowJs` off (even if a glob names `.js`) and an
+        //    extensionless path are not program inputs.
+        let best = if self.is_extensionless_or_uncompiled_js(path) {
+            FileMatch::Relaxed
+        } else {
+            FileMatch::Exact
+        };
+        if best == FileMatch::Relaxed && !relaxed {
+            return FileMatch::None;
         }
         // 3. Check include patterns
-        let is_included = self.include.as_ref().map_or_else(
-            || {
-                if self.files.is_some() {
-                    false
-                } else {
-                    self.is_glob_matches(path, GlobPattern::All)
-                }
-            },
-            |include_patterns| self.is_glob_matches(path, GlobPattern::Pattern(include_patterns)),
-        );
-        // 4. Check exclude patterns
-        if is_included {
-            return self.exclude.as_ref().is_none_or(|exclude_patterns| {
-                !self.is_glob_matches(path, GlobPattern::Pattern(exclude_patterns))
-            });
+        let included = match &self.include {
+            Some(include_patterns) => self.glob_matches(path, include_patterns, relaxed),
+            None if self.files.is_some() => FileMatch::None,
+            // The default `**/*` is scoped to the tsconfig directory; as a wildcard pattern it
+            // is restricted to the configured TS/JS extensions, same as the gate in
+            // `glob_match`.
+            None if !path.starts_with(self.directory()) => FileMatch::None,
+            None if self.is_file_extension_allowed_in_tsconfig(path) => FileMatch::Exact,
+            None if relaxed => FileMatch::Relaxed,
+            None => FileMatch::None,
         }
-        false
-    }
-
-    fn is_glob_matches(&self, path: &Path, pattern: GlobPattern) -> bool {
-        match pattern {
-            // The default `**/*` is scoped to the tsconfig directory; as a
-            // wildcard pattern it is restricted to the configured TS/JS
-            // extensions, same as the gate in `is_glob_match`.
-            GlobPattern::All => {
-                path.starts_with(self.directory())
-                    && self.is_file_extension_allowed_in_tsconfig(path)
-            }
-            GlobPattern::Pattern(patterns) => {
-                let path_str = to_forward_slashes(path.to_string_lossy());
-                patterns.iter().any(|pattern| {
-                    let pattern = to_forward_slashes(pattern.to_string_lossy());
-                    self.is_glob_match(pattern.as_ref(), path, path_str.as_ref())
-                })
-            }
+        .min(best);
+        // 4. Check exclude patterns. Like `include`, a wildcard `exclude` is about the files
+        //    TypeScript compiles, so for any other file it is matched without that rule.
+        let excluded = |relaxed| {
+            self.exclude.as_ref().is_some_and(|exclude_patterns| {
+                self.glob_matches(path, exclude_patterns, relaxed) != FileMatch::None
+            })
+        };
+        match included {
+            FileMatch::Exact if !excluded(false) => FileMatch::Exact,
+            FileMatch::Relaxed if !excluded(true) => FileMatch::Relaxed,
+            _ => FileMatch::None,
         }
     }
 
-    fn is_glob_match(&self, pattern: &str, path: &Path, path_str: &str) -> bool {
+    /// The best match of `path` against `patterns`.
+    fn glob_matches(&self, path: &Path, patterns: &[PathBuf], relaxed: bool) -> FileMatch {
+        let path_str = to_forward_slashes(path.to_string_lossy());
+        let mut best = FileMatch::None;
+        for pattern in patterns {
+            let pattern = to_forward_slashes(pattern.to_string_lossy());
+            best = best.max(self.glob_match(pattern.as_ref(), path, path_str.as_ref(), relaxed));
+            if best == FileMatch::Exact {
+                break;
+            }
+        }
+        best
+    }
+
+    fn glob_match(&self, pattern: &str, path: &Path, path_str: &str, relaxed: bool) -> FileMatch {
         if pattern == path_str {
-            return true;
+            return FileMatch::Exact;
         }
         // Normalize pattern: add implicit /**/* for directory patterns
         // Find the part after the last '/' to check if it looks like a directory
@@ -1090,10 +1144,17 @@ impl TsConfig {
         // end in `*` and is matched verbatim below; this is what lets
         // solution-style tsconfigs claim explicitly-included non-TS files such
         // as `.vue` / `.svelte` (e.g. the Vite Vue scaffold).
-        if pattern.ends_with('*') && !self.is_file_extension_allowed_in_tsconfig(path) {
-            return false;
+        let gated = pattern.ends_with('*') && !self.is_file_extension_allowed_in_tsconfig(path);
+        if gated && !relaxed {
+            return FileMatch::None;
         }
-        fast_glob::glob_match(pattern.as_ref(), path_str)
+        if !fast_glob::glob_match(pattern.as_ref(), path_str) {
+            FileMatch::None
+        } else if gated {
+            FileMatch::Relaxed
+        } else {
+            FileMatch::Exact
+        }
     }
 
     fn is_file_extension_allowed_in_tsconfig(&self, path: &Path) -> bool {

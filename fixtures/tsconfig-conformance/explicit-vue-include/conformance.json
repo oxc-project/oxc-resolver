@@ -5,10 +5,8 @@
       "importer": "src/App.vue",
       "specifier": "@/a",
       "deviation": {
-        "auto": {
-          "resolved": "src/a.ts",
-          "reason": "an include pattern naming a non-TypeScript extension owns those files (#1213)"
-        }
+        "resolved": "src/a.ts",
+        "reason": "an include pattern naming a non-TypeScript extension owns those files (#1213)"
       }
     }
   ]

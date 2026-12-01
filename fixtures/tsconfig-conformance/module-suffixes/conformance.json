@@ -4,9 +4,7 @@
     {
       "importer": "src/main.ts",
       "specifier": "./util",
-      "todo": {
-        "auto": "#1393: moduleSuffixes is not applied"
-      }
+      "todo": "#1393: moduleSuffixes is not applied"
     }
   ]
 }

@@ -4,9 +4,7 @@
     {
       "importer": "src/main.ts",
       "specifier": "dep",
-      "todo": {
-        "auto": "#1341: customConditions is not applied"
-      }
+      "todo": "#1341: customConditions is not applied"
     }
   ]
 }

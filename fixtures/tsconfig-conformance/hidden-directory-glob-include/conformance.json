@@ -4,6 +4,9 @@
     {
       "importer": ".test/fails.ts",
       "specifier": "~/src/works",
+      "todo": {
+        "auto-strict": "#1324: wildcards also match directories starting with a dot"
+      },
       "deviation": {
         "auto": {
           "resolved": "src/works.ts",

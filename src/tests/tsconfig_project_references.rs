@@ -266,29 +266,43 @@ fn referenced_config_allow_js_uses_own_setting() {
 /// Counterpart to `referenced_config_allow_js_uses_own_setting` for `allowJs`
 /// *off*. The referenced project lists `src/**/*.js` in `include`, but with
 /// `allowJs` off a `.js` file is not part of its program (TypeScript drops the
-/// extension before the globs are consulted), so it must not claim a `.js`
-/// importer through the solution. A `.ts` importer the same `include` genuinely
-/// covers still routes through it.
+/// extension before the globs are consulted), so in strict mode it must not
+/// claim a `.js` importer through the solution. A `.ts` importer the same
+/// `include` genuinely covers still routes through it.
+///
+/// The default mode does not leave the `.js` importer without a tsconfig: it
+/// gets the project that turns it down only for its extension.
 #[test]
 fn referenced_config_drops_js_when_allow_js_off() {
     let f = super::fixture_root().join("tsconfig/cases/referenced-allow-js-off");
 
-    let resolver = Resolver::new(ResolveOptions {
-        extensions: vec![".ts".into(), ".js".into()],
-        tsconfig: Some(TsconfigDiscovery::Auto),
-        ..ResolveOptions::default()
-    });
+    let resolver = |tsconfig| {
+        Resolver::new(ResolveOptions {
+            extensions: vec![".ts".into(), ".js".into()],
+            tsconfig: Some(tsconfig),
+            ..ResolveOptions::default()
+        })
+    };
+    let strict = resolver(TsconfigDiscovery::AutoStrict);
+    let default = resolver(TsconfigDiscovery::Auto);
 
     // `.ts` importer: covered by `src/**/*.ts`, so `@lib/*` resolves.
-    let covered =
-        resolver.resolve_file(f.join("src/consumer.ts"), "@lib/foo.ts").map(|f| f.full_path());
-    assert_eq!(covered, Ok(f.join("src/foo.ts")));
+    for resolver in [&strict, &default] {
+        let covered =
+            resolver.resolve_file(f.join("src/consumer.ts"), "@lib/foo.ts").map(|f| f.full_path());
+        assert_eq!(covered, Ok(f.join("src/foo.ts")));
+    }
 
     // `.js` importer: dropped because `allowJs` is off, so `@lib/*` does not
     // apply and the alias is left unresolved.
     let dropped =
-        resolver.resolve_file(f.join("src/consumer.js"), "@lib/foo.ts").map(|f| f.full_path());
+        strict.resolve_file(f.join("src/consumer.js"), "@lib/foo.ts").map(|f| f.full_path());
     assert_eq!(dropped, Err(ResolveError::NotFound("@lib/foo.ts".into())));
+
+    // By default it belongs to the project that would list it with `allowJs` on.
+    let relaxed =
+        default.resolve_file(f.join("src/consumer.js"), "@lib/foo.ts").map(|f| f.full_path());
+    assert_eq!(relaxed, Ok(f.join("src/foo.ts")));
 }
 
 #[test]
@@ -354,17 +368,25 @@ fn solution_style_non_ts_extensions() {
     }
 
     // ...while a file whose extension is not matched by any `include` glob
-    // (here `.css`) is owned by no project. Discovery finds no config for it (it
-    // would land in an inferred project), so the `@/*` alias — declared only by
-    // the referenced project — does not leak into it.
-    assert!(resolver.find_tsconfig(f.join("src/styles.css")).unwrap().is_none());
+    // (here `.css`) is owned by no project. Strict discovery finds no config for
+    // it (it would land in an inferred project). The default gives it the nearest
+    // config, the solution root, and not the referenced project.
+    let strict = Resolver::new(ResolveOptions {
+        tsconfig: Some(TsconfigDiscovery::AutoStrict),
+        ..ResolveOptions::default()
+    });
+    assert!(strict.find_tsconfig(f.join("src/styles.css")).unwrap().is_none());
+    let nearest = resolver.find_tsconfig(f.join("src/styles.css")).unwrap().unwrap();
+    assert_eq!(nearest.path, f.join("tsconfig.json"));
 
-    // And so the `@/*` alias (declared only by the referenced project) does not
-    // apply to the `.css` file.
-    let leaked = resolver
-        .resolve_file(f.join("src/styles.css"), "@/components/HelloWorld.vue")
-        .map(|f| f.full_path());
-    assert_eq!(leaked, Err(ResolveError::NotFound("@/components/HelloWorld.vue".into())));
+    // Either way the `@/*` alias (declared only by the referenced project) does
+    // not leak into the `.css` file.
+    for resolver in [&resolver, &strict] {
+        let leaked = resolver
+            .resolve_file(f.join("src/styles.css"), "@/components/HelloWorld.vue")
+            .map(|f| f.full_path());
+        assert_eq!(leaked, Err(ResolveError::NotFound("@/components/HelloWorld.vue".into())));
+    }
 }
 
 /// A nearer child `tsconfig.json` whose `include` does not cover a non-TS
@@ -409,9 +431,16 @@ fn solution_style_nested_non_ts_walks_up() {
 
     // A `.js` file with `allowJs` off is not part of the child's program, so
     // the child does not own it and — like the `.vue` above — the walk
-    // continues up. No ancestor owns a bare `.js` either, so discovery finds no
-    // config for it (it would land in an inferred project).
-    assert!(resolver.find_tsconfig(f.join("src/feature/legacy.js")).unwrap().is_none());
+    // continues up. No ancestor owns a bare `.js` either, so strict discovery
+    // finds no config for it (it would land in an inferred project), and the
+    // default falls back to the nearest config, the child.
+    let strict = Resolver::new(ResolveOptions {
+        tsconfig: Some(TsconfigDiscovery::AutoStrict),
+        ..ResolveOptions::default()
+    });
+    assert!(strict.find_tsconfig(f.join("src/feature/legacy.js")).unwrap().is_none());
+    let nearest = resolver.find_tsconfig(f.join("src/feature/legacy.js")).unwrap().unwrap();
+    assert_eq!(nearest.path, f.join("src/feature/tsconfig.json"));
 }
 
 /// When a tsconfig's `references` target does not exist, the tsconfig still loads, as it does

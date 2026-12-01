@@ -9,10 +9,8 @@
       "importer": "app/scripts/tool.ts",
       "specifier": "@/x",
       "deviation": {
-        "auto": {
-          "resolved": null,
-          "reason": "a config that is not valid JSON is not used; TypeScript uses what it can parse of it"
-        }
+        "resolved": null,
+        "reason": "a config that is not valid JSON is not used; TypeScript uses what it can parse of it"
       }
     }
   ]

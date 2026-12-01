@@ -5,10 +5,8 @@
       "importer": "src/b.ts",
       "specifier": "@/a",
       "deviation": {
-        "auto": {
-          "resolved": "src/a.ts",
-          "reason": "extends also accepts package.json#main"
-        }
+        "resolved": "src/a.ts",
+        "reason": "extends also accepts package.json#main"
       }
     }
   ]

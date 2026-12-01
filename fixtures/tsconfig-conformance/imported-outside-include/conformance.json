@@ -4,8 +4,11 @@
     {
       "importer": "scripts/tool.ts",
       "specifier": "@/x",
-      "todo": {
-        "auto": "#1345: a file TypeScript reaches by import gets no tsconfig"
+      "deviation": {
+        "auto-strict": {
+          "resolved": null,
+          "reason": "strict mode gives no tsconfig to a file no tsconfig lists; TypeScript has it in the project of the file that imports it"
+        }
       }
     }
   ]

@@ -4,6 +4,9 @@
     {
       "importer": ".storybook/main.ts",
       "specifier": "@/a",
+      "todo": {
+        "auto-strict": "#1324: wildcards also match directories starting with a dot"
+      },
       "deviation": {
         "auto": {
           "resolved": "src/a.ts",
