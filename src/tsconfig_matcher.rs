@@ -192,15 +192,18 @@ impl Pattern {
     ///
     /// `None` for a spec that TypeScript rejects or that cannot match anything.
     fn compile(spec: &str, usage: Usage) -> Option<Self> {
-        // Network paths are not supported.
-        if spec.starts_with("//") || invalid_dot_dot_after_recursive_wildcard(spec) {
+        if invalid_dot_dot_after_recursive_wildcard(spec) {
             return None;
         }
-        // NORMALIZE_SPEC. A leading `/` gives the root, an empty first component.
+        // NORMALIZE_SPEC. A leading `/` gives the root, an empty first component. A leading
+        // `//` gives the root of a network path.
         let mut names: Vec<&str> = Vec::new();
+        let network_root = network_root(spec);
+        names.extend(network_root);
+        let spec = &spec[network_root.map_or(0, str::len)..];
         for (index, name) in spec.split('/').enumerate() {
             match name {
-                "" if index > 0 => {}
+                "" if index > 0 || network_root.is_some() => {}
                 "." => {}
                 ".." => {
                     if names.len() > 1 {
@@ -220,8 +223,11 @@ impl Pattern {
             names.extend(["**", "*"]);
         }
         let mut components = Vec::with_capacity(names.len());
-        for name in names {
-            if name == "**" {
+        for (index, name) in names.into_iter().enumerate() {
+            if index == 0 && network_root.is_some() {
+                // The `?` of `//?/C:/` is not a wildcard.
+                components.push(Component::Literal(name.into()));
+            } else if name == "**" {
                 // "**/**" matches what "**" does.
                 if !matches!(components.last(), Some(Component::DoubleAsterisk)) {
                     components.push(Component::DoubleAsterisk);
@@ -342,11 +348,21 @@ pub fn invalid_dot_dot_after_recursive_wildcard(spec: &str) -> bool {
     last_dot_index.is_some_and(|last_dot_index| last_dot_index > wildcard_index)
 }
 
+/// The root of a network path: `//server` of `//server/share`.
+///
+/// This is what TypeScript takes for the root of a path that begins with `//`. With `/`
+/// separators, a Windows path on a share (`\\server\share`) begins that way, and so does one
+/// in the form that canonicalizing a path gives (`\\?\C:\project`), whose root is `//?`.
+fn network_root(path: &str) -> Option<&str> {
+    let server = path.strip_prefix("//")?;
+    Some(&path[..2 + server.find('/').unwrap_or(server.len())])
+}
+
 /// NEXT_PATH_COMPONENT: the component of `path` at `offset`, and the offset after it.
 fn next_path_component(path: &str, mut offset: usize) -> Option<(&str, usize)> {
     let bytes = path.as_bytes();
     if offset == 0 && bytes.first() == Some(&b'/') {
-        return Some(("", 1));
+        return Some(network_root(path).map_or(("", 1), |root| (root, root.len())));
     }
     while bytes.get(offset) == Some(&b'/') {
         offset += 1;

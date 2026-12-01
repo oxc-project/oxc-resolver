@@ -1,6 +1,9 @@
 //! Tsconfig tests: auto discovery of the tsconfig that owns an importer.
 
-use std::{env, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 use oxc_resolver::{
     ResolveError, ResolveOptions, Resolver, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
@@ -426,6 +429,26 @@ fn importer_path_is_normalized() {
             assert_eq!(path, Ok(dir.join(expected)), "{scenario} {importer}");
         }
     }
+}
+
+/// A path may begin with two separators: on Windows a path on a network share does, and so
+/// does a canonicalized path (`\\?\C:\project`). The `include` of its tsconfig, which begins
+/// the same way, still lists it.
+#[test]
+fn importer_path_with_a_network_root() {
+    let dir = conformance_fixture("out-dir-inherited");
+    let assert_resolved = |dir: &Path| {
+        let path = strict_resolver().resolve_file(dir.join("src").join("b.ts"), "@/a");
+        let path = path.map(|r| r.full_path());
+        assert!(path.as_ref().is_ok_and(|path| path.ends_with("src/a.ts")), "{dir:?} {path:?}");
+    };
+
+    // `\\?\C:\…` on Windows.
+    assert_resolved(&fs::canonicalize(&dir).unwrap());
+
+    // Elsewhere, `//home` is `/home`.
+    #[cfg(not(windows))]
+    assert_resolved(Path::new(&format!("/{}", dir.display())));
 }
 
 /// A configured tsconfig may be given as a path relative to the working directory. Its
