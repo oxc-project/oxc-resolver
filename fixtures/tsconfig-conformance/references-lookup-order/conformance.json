@@ -1,0 +1,20 @@
+{
+  "description": "Which project owns a file does not depend on which file was looked up first.",
+  "checks": [
+    {
+      "importer": "pkg/generated/index.ts",
+      "specifier": "@owner"
+    },
+    {
+      "importer": "other/src/index.ts",
+      "specifier": "@owner",
+      "todo": {
+        "auto": "the owner depends on which file the resolver looked up first"
+      }
+    },
+    {
+      "importer": "pkg/src/index.ts",
+      "specifier": "@owner"
+    }
+  ]
+}

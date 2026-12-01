@@ -1,0 +1,9 @@
+{
+  "description": "A file no referenced project contains is in no project (#1345).",
+  "checks": [
+    {
+      "importer": "stories/story.ts",
+      "specifier": "@app/util"
+    }
+  ]
+}

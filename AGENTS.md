@@ -43,6 +43,7 @@ just test      # Run all tests (Rust + Node.js)
 just check     # Cargo check with all features
 just lint      # Run clippy with strict settings
 just fmt       # Format code (cargo fmt + vp fmt)
+just conformance # Compare tsconfig handling with TypeScript
 ```
 
 ## Code Conventions
@@ -131,6 +132,7 @@ fixtures/
 ├── pnpm/                  # pnpm node_modules structure
 ├── tsconfck/              # tsconfck compatibility
 ├── tsconfig/              # TypeScript config resolution
+├── tsconfig-conformance/  # Scenarios compared against TypeScript (see "tsconfig conformance")
 ├── unit/                  # Fixtures for single unit tests, one directory per test file
 └── yarn/                  # Yarn monorepo fixtures
 ```
@@ -138,6 +140,23 @@ fixtures/
 - Add new fixtures under the directory that matches the test file or feature area.
 - For integration tests, add fixtures under `fixtures/integration/`.
 - Ensure tests work on Windows, macOS, and Linux.
+
+### tsconfig conformance
+
+`napi/tests/tsconfig-conformance.test.mjs` runs TypeScript (the `typescript` devDependency) and
+oxc-resolver on every scenario under `fixtures/tsconfig-conformance/` and requires the same
+result. The expected result is never written down; TypeScript gives it at run time.
+
+- Run `just conformance` after every change to tsconfig discovery, loading, `extends`,
+  `references`, `include`/`exclude` matching or `paths`.
+- A change in tsconfig behaviour needs a scenario that shows it: a small project plus a
+  `conformance.json` listing the imports to check. The format is documented at the top of the
+  test file.
+- A known difference is marked in `conformance.json`: `todo` when it is going to be fixed (the
+  run fails once it matches TypeScript, so the fix must delete the mark), `deviation` when it
+  is kept on purpose, with the reason.
+- No `tsconfig.json` may exist above `fixtures/tsconfig-conformance/`; it would own the files
+  the scenarios leave unowned.
 
 ## Common Patterns
 

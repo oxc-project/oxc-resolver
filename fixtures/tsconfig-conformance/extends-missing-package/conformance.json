@@ -1,0 +1,19 @@
+{
+  "description": "A missing `extends` target is reported and the config is still used (#1185).",
+  "checks": [
+    {
+      "importer": "a.ts",
+      "specifier": "./b",
+      "todo": {
+        "auto": "#1185: a missing extends target fails every resolution"
+      }
+    },
+    {
+      "importer": "a.ts",
+      "specifier": "@app/x",
+      "todo": {
+        "auto": "#1185: a missing extends target fails every resolution"
+      }
+    }
+  ]
+}

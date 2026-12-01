@@ -1,0 +1,25 @@
+{
+  "description": "An `exclude` entry excludes everything below what it matches.",
+  "checks": [
+    {
+      "importer": "src/v1.0/old.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    },
+    {
+      "importer": "src/x/__tests__/deep/t.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    }
+  ]
+}

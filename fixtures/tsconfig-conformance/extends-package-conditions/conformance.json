@@ -1,0 +1,15 @@
+{
+  "description": "`extends` through package `exports` uses the `require` condition.",
+  "checks": [
+    {
+      "importer": "src/b.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "esm/a.ts",
+          "reason": "extends prefers the import condition when a package exports both"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "types": [],
+    "paths": {
+      "@owner": [
+        "./owner/app.ts"
+      ]
+    }
+  },
+  "include": [
+    "src"
+  ]
+}

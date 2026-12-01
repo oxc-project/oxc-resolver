@@ -1,0 +1,15 @@
+{
+  "description": "Without `exclude`, `outDir` is excluded from the project.",
+  "checks": [
+    {
+      "importer": "dist/gen.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    }
+  ]
+}

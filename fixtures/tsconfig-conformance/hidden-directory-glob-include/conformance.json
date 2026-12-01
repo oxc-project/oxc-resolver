@@ -1,0 +1,15 @@
+{
+  "description": "`**/*.ts` does not match files under a directory starting with a dot (#1324).",
+  "checks": [
+    {
+      "importer": ".test/fails.ts",
+      "specifier": "~/src/works",
+      "deviation": {
+        "auto": {
+          "resolved": "src/works.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    }
+  ]
+}

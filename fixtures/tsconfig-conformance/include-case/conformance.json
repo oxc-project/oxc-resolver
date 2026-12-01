@@ -1,0 +1,15 @@
+{
+  "description": "`include` is matched with the file system's case sensitivity.",
+  "checks": [
+    {
+      "importer": "src/b.ts",
+      "specifier": "@/a",
+      "todo": {
+        "auto": {
+          "reason": "include patterns are always matched case-sensitively",
+          "when": "case-insensitive-fs"
+        }
+      }
+    }
+  ]
+}

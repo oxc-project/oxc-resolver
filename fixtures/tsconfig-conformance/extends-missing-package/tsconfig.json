@@ -1,0 +1,14 @@
+{
+  "extends": "@acme/base/tsconfig.json",
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "types": [],
+    "paths": {
+      "@app/*": [
+        "./src/*"
+      ]
+    }
+  }
+}

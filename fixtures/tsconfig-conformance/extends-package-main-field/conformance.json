@@ -1,0 +1,15 @@
+{
+  "description": "`extends: \"pkg\"` does not read the `main` field of the package's package.json.",
+  "checks": [
+    {
+      "importer": "src/b.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "extends also accepts package.json#main"
+        }
+      }
+    }
+  ]
+}
