@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "types": [],
+    "declaration": true,
+    "outDir": "../dist",
+    "declarationDir": "${configDir}/types"
+  }
+}

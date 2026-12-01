@@ -1,12 +1,19 @@
 {
-  "description": "The default include `**/*` does not descend into directories starting with a dot.",
+  "description": "The default include `**/*` does not descend into directories starting with a dot, and does not match files starting with one.",
   "checks": [
     {
       "importer": ".storybook/main.ts",
       "specifier": "@/a",
-      "todo": {
-        "auto-strict": "#1324: wildcards also match directories starting with a dot"
-      },
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    },
+    {
+      "importer": ".hidden.ts",
+      "specifier": "@/a",
       "deviation": {
         "auto": {
           "resolved": "src/a.ts",

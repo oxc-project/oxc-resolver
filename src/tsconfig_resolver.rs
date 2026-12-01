@@ -146,11 +146,16 @@ impl ResolverImpl {
     /// Otherwise no tsconfig lists `path`, and the result is `None` with
     /// [TsconfigDiscovery::AutoStrict]. With [TsconfigDiscovery::Auto] it is
     ///
-    /// 5. what step 2 finds in the `tsconfig.json` of step 1 when it looks for a tsconfig that
-    ///    would list `path` if it were a file TypeScript compiles, that is, one that turns
-    ///    `path` down only for its extension (`src/App.vue` with `"include": ["src"]`, or a
-    ///    `.js` file without `allowJs`);
+    /// 5. what step 2 finds in the `tsconfig.json` of step 1 when it looks for a tsconfig
+    ///    whose `include` covers `path` and leaves it out for the kind of file it is: one that
+    ///    TypeScript does not compile (`src/App.vue` with `"include": ["src"]`, or a `.js` file
+    ///    without `allowJs`), or one that wildcards skip (`src/.generated/a.ts`, a `.min.js`
+    ///    file);
     /// 6. the `tsconfig.json` of step 1, and `None` only when there is none.
+    ///
+    /// `files`, `include` and `exclude` list the files that they list in TypeScript, with one
+    /// difference: an `include` pattern that names an extension TypeScript does not compile,
+    /// like `src/**/*.vue`, lists those files.
     ///
     /// With [TsconfigDiscovery::Manual], steps 2 and 4 are run on the configured tsconfig, which
     /// is the result when the search finds nothing.
