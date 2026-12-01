@@ -4,18 +4,12 @@
     {
       "importer": "src/b.ts",
       "specifier": "@/a",
-      "program": "tsconfig.json",
-      "todo": {
-        "auto": "#1185: a circular extends fails every resolution"
-      }
+      "program": "tsconfig.json"
     },
     {
       "importer": "src/b.ts",
       "specifier": "./a",
-      "program": "tsconfig.json",
-      "todo": {
-        "auto": "#1185: a circular extends fails every resolution"
-      }
+      "program": "tsconfig.json"
     }
   ]
 }

@@ -59,11 +59,11 @@ fn tsconfig() {
 #[test]
 fn tsconfig_extends_self_reference() {
     let resolver = Resolver::new(ResolveOptions::default());
-    let err = resolver
-        .resolve_tsconfig("./fixtures/integration/tsconfig_self_reference.json")
-        .unwrap_err();
+    let tsconfig =
+        resolver.resolve_tsconfig("./fixtures/integration/tsconfig_self_reference.json").unwrap();
+    assert_eq!(tsconfig.diagnostics().len(), 1);
     assert_eq!(
-        err,
+        tsconfig.diagnostics()[0].error,
         ResolveError::TsconfigCircularExtend(
             vec![
                 "./fixtures/integration/tsconfig_self_reference.json".into(),
@@ -77,11 +77,20 @@ fn tsconfig_extends_self_reference() {
 #[test]
 fn tsconfig_extends_circular_reference() {
     let resolver = Resolver::new(ResolveOptions::default());
-    let err = resolver
+    let tsconfig = resolver
         .resolve_tsconfig("./fixtures/integration/tsconfig_circular_reference_a.json")
-        .unwrap_err();
+        .unwrap();
     assert_eq!(
-        err,
+        tsconfig.extended_paths(),
+        [PathBuf::from("./fixtures/integration/tsconfig_circular_reference_b.json")]
+    );
+    assert_eq!(tsconfig.diagnostics().len(), 1);
+    assert_eq!(
+        tsconfig.diagnostics()[0].path,
+        PathBuf::from("./fixtures/integration/tsconfig_circular_reference_b.json")
+    );
+    assert_eq!(
+        tsconfig.diagnostics()[0].error,
         ResolveError::TsconfigCircularExtend(
             vec![
                 "./fixtures/integration/tsconfig_circular_reference_a.json".into(),
@@ -173,9 +182,10 @@ fn options_api() {
 #[test]
 fn error_display_circular_path_bufs() {
     let resolver = Resolver::new(ResolveOptions::default());
-    let err = resolver
+    let tsconfig = resolver
         .resolve_tsconfig("./fixtures/integration/tsconfig_circular_reference_a.json")
-        .unwrap_err();
+        .unwrap();
+    let err = tsconfig.diagnostics()[0].error.clone();
     let display = format!("{err}");
     assert!(display.contains("circularly"), "{display}");
     assert!(display.contains(" -> "), "should use arrow separator: {display}");

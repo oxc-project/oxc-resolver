@@ -36,7 +36,13 @@ fn parse_invalid() {
     let resolver = Resolver::default();
     for path in walk(&dir).into_iter().filter(|path| path.file_name().unwrap() == "tsconfig.json") {
         let tsconfig = resolver.resolve_tsconfig(&path);
-        assert!(tsconfig.is_err(), "{} {tsconfig:?}", path.display());
+        // A tsconfig that cannot be parsed fails to load. One with a broken `extends` loads,
+        // like in TypeScript, and reports it.
+        assert!(
+            !tsconfig.as_ref().is_ok_and(|tsconfig| tsconfig.diagnostics().is_empty()),
+            "{} {tsconfig:?}",
+            path.display()
+        );
     }
 }
 

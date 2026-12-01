@@ -102,6 +102,7 @@ pub use crate::{
     resolution::{ModuleType, Resolution},
     tsconfig::{
         CompilerOptions, CompilerOptionsPathsMap, ExtendsField, ProjectReference, TsConfig,
+        TsconfigDiagnostic,
     },
 };
 

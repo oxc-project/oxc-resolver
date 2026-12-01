@@ -414,8 +414,8 @@ fn solution_style_nested_non_ts_walks_up() {
     assert!(resolver.find_tsconfig(f.join("src/feature/legacy.js")).unwrap().is_none());
 }
 
-/// When a tsconfig's `references` target does not exist,
-/// `resolve_tsconfig` should return `TsconfigNotFound`.
+/// When a tsconfig's `references` target does not exist, the tsconfig still loads, as it does
+/// in TypeScript, and reports the missing reference as a diagnostic.
 #[test]
 fn test_references_not_found() {
     let f = super::fixture_root().join("tsconfig/cases/references-not-found");
@@ -425,15 +425,16 @@ fn test_references_not_found() {
         ..ResolveOptions::default()
     });
 
-    let result = resolver.resolve_tsconfig(&f);
-    assert!(
-        matches!(&result, Err(ResolveError::TsconfigNotFound(_))),
-        "expected TsconfigNotFound for missing references target, got {result:?}",
-    );
+    let tsconfig = resolver.resolve_tsconfig(&f).unwrap();
+    assert!(tsconfig.references_resolved.is_empty());
+    let diagnostics = tsconfig.diagnostics();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].path, f.join("tsconfig.json"));
+    assert_eq!(diagnostics[0].error, ResolveError::TsconfigNotFound(f.join("nonexistent")));
 }
 
 /// When a tsconfig's `references` target exists but is not readable (e.g. permission denied),
-/// `resolve_tsconfig` should return a `TsconfigLoadFailed` wrapping an `IOError`.
+/// the tsconfig still loads and reports a `TsconfigLoadFailed` wrapping an `IOError`.
 #[test]
 fn test_references_unreadable_file() {
     let f = super::fixture_root().join("tsconfig/cases/references-unreadable");
@@ -447,14 +448,19 @@ fn test_references_unreadable_file() {
         },
     );
 
-    let result = resolver.resolve_tsconfig(&f);
+    let tsconfig = resolver.resolve_tsconfig(&f).unwrap();
+    assert!(tsconfig.references_resolved.is_empty());
+    let diagnostics = tsconfig.diagnostics();
     assert!(
         matches!(
-            &result,
-            Err(ResolveError::TsconfigLoadFailed { source, .. })
-                if matches!(source.as_ref(), ResolveError::IOError(_))
+            diagnostics,
+            [diagnostic] if matches!(
+                &diagnostic.error,
+                ResolveError::TsconfigLoadFailed { source, .. }
+                    if matches!(source.as_ref(), ResolveError::IOError(_))
+            )
         ),
-        "expected TsconfigLoadFailed wrapping IOError for unreadable references target, got {result:?}",
+        "expected TsconfigLoadFailed wrapping IOError for unreadable references target, got {diagnostics:?}",
     );
 }
 
@@ -471,11 +477,12 @@ fn references_self() {
         ..ResolveOptions::default()
     });
 
-    let result = resolver.resolve_tsconfig(&f);
-    assert!(
-        matches!(&result, Err(ResolveError::TsconfigSelfReference(_))),
-        "expected TsconfigSelfReference, got {result:?}",
-    );
+    // A tsconfig that references itself is reported and not listed as its own reference.
+    let tsconfig = resolver.resolve_tsconfig(&f).unwrap();
+    assert!(tsconfig.references_resolved.is_empty());
+    let diagnostics = tsconfig.diagnostics();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].error, ResolveError::TsconfigSelfReference(f.join("tsconfig.json")));
 }
 
 #[test]
