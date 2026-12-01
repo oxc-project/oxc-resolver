@@ -135,7 +135,9 @@ impl ResolverImpl {
     /// With [TsconfigDiscovery::Auto] and [TsconfigDiscovery::AutoStrict], the tsconfig is
     /// found the way TypeScript finds the project of a file that is open in an editor:
     ///
-    /// 1. Take the nearest `tsconfig.json` in the directory of `path` or above it.
+    /// 1. Take the nearest `tsconfig.json` in the directory of `path` or above it. A
+    ///    `jsconfig.json` counts as one. In a directory that has both, the `tsconfig.json`
+    ///    comes first.
     /// 2. Search it and the tsconfigs it references, nearest first, for one that lists `path`
     ///    through its `files`, `include` and `exclude` fields and references no tsconfig that
     ///    lists it too. That tsconfig is the result.
@@ -250,47 +252,57 @@ impl ResolverImpl {
         strict: bool,
     ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
         let mut ctx = Ctx::default();
-        let mut cache_value = Some(cached_path.clone());
+        // The search starts in the directory of the file.
+        let mut cache_value = if self.is_dir(cached_path, &mut ctx) {
+            Some(cached_path.clone())
+        } else {
+            cached_path.parent(&self.cache)
+        };
         let load = |path: &Path| self.resolve_tsconfig(path).ok();
         let mut search = OwnerSearch::new(cached_path.path(), /* relaxed */ !strict, &load);
         // The tsconfig nearest to the file.
         let mut nearest: Option<Arc<TsConfig>> = None;
         while let Some(cv) = cache_value {
-            let tsconfig = cv.tsconfig.get_or_try_init(|| {
-                let tsconfig_path = cv.path.join("tsconfig.json");
-                let tsconfig_path = self.cache.value(&tsconfig_path);
-                if self.is_file(&tsconfig_path, &mut ctx) {
-                    match self.resolve_tsconfig(tsconfig_path.path()) {
-                        Ok(tsconfig) => Ok(Some(tsconfig)),
-                        // Skip unreadable tsconfig files (e.g. permission denied)
-                        // and continue walking parent directories
-                        Err(ResolveError::TsconfigLoadFailed { ref source, .. })
-                            if matches!(source.as_ref(), ResolveError::IOError(_)) =>
-                        {
-                            Ok(None)
+            // Like TypeScript, look for `tsconfig.json` and then for `jsconfig.json`. The
+            // directory remembers the first one it has.
+            let mut tsconfig = cv
+                .tsconfig
+                .get_or_try_init(|| {
+                    match self.load_tsconfig_in(&cv, "tsconfig.json", &mut ctx)? {
+                        None => self.load_tsconfig_in(&cv, "jsconfig.json", &mut ctx),
+                        tsconfig => Ok(tsconfig),
+                    }
+                })
+                .cloned();
+            let mut has_jsconfig_beside = true;
+            loop {
+                match tsconfig {
+                    Ok(Some(tsconfig)) => {
+                        // The nearest tsconfig that owns the file, itself or through its
+                        // references, is the one. Otherwise keep walking up.
+                        if let Some(owner) = search.search(&tsconfig) {
+                            return Ok(Some(owner));
                         }
-                        Err(e) => Err(e),
+                        has_jsconfig_beside &= tsconfig.path().ends_with("tsconfig.json");
+                        nearest.get_or_insert(tsconfig);
                     }
-                } else {
-                    Ok(None)
+                    Ok(None) => break,
+                    // The file has a usable tsconfig nearer to it. One further up that cannot
+                    // be loaded (in a home directory, say) is not this file's problem.
+                    Err(_) if nearest.is_some() => break,
+                    Err(error) => return Err(error),
                 }
-            });
-            match tsconfig {
-                Ok(Some(tsconfig)) => {
-                    // The nearest tsconfig that owns the file, itself or through its
-                    // references, is the one. Otherwise keep walking up.
-                    if let Some(owner) = search.search(tsconfig) {
-                        return Ok(Some(owner));
-                    }
-                    if nearest.is_none() {
-                        nearest = Some(Arc::clone(tsconfig));
-                    }
+                if !has_jsconfig_beside {
+                    break;
                 }
-                Ok(None) => {}
-                // The file has a usable tsconfig nearer to it. One further up that cannot be
-                // loaded (in a home directory, say) is not this file's problem.
-                Err(_) if nearest.is_some() => {}
-                Err(error) => return Err(error),
+                // The `jsconfig.json` beside a `tsconfig.json` comes next. It is remembered
+                // under its own path.
+                has_jsconfig_beside = false;
+                let jsconfig_path = self.cache.value(&cv.path().join("jsconfig.json"));
+                tsconfig = jsconfig_path
+                    .tsconfig
+                    .get_or_try_init(|| self.load_tsconfig_at(&jsconfig_path, &mut ctx))
+                    .cloned();
             }
             cache_value = cv.parent(&self.cache);
         }
@@ -301,6 +313,39 @@ impl ResolverImpl {
         // except in strict mode.
         let fallback = search.into_fallback();
         if strict { Ok(fallback) } else { Ok(fallback.or(nearest)) }
+    }
+
+    /// The tsconfig `name` in `directory`, for discovery.
+    fn load_tsconfig_in(
+        &self,
+        directory: &CachedPath,
+        name: &str,
+        ctx: &mut Ctx,
+    ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
+        self.load_tsconfig_at(&self.cache.value(&directory.path().join(name)), ctx)
+    }
+
+    /// The tsconfig at `path`, for discovery: `None` when there is no such file, and when it
+    /// cannot be read.
+    fn load_tsconfig_at(
+        &self,
+        path: &CachedPath,
+        ctx: &mut Ctx,
+    ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
+        if !self.is_file(path, ctx) {
+            return Ok(None);
+        }
+        match self.resolve_tsconfig(path.path()) {
+            Ok(tsconfig) => Ok(Some(tsconfig)),
+            // Skip unreadable tsconfig files (e.g. permission denied)
+            // and continue walking parent directories
+            Err(ResolveError::TsconfigLoadFailed { ref source, .. })
+                if matches!(source.as_ref(), ResolveError::IOError(_)) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// The manually configured tsconfig ([`TsconfigDiscovery::Manual`]); `Auto` discovery is

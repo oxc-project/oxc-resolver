@@ -280,6 +280,11 @@ impl TsConfig {
         };
         tsconfig.root = root;
         tsconfig.path = path.to_path_buf();
+        // A `jsconfig.json` is a tsconfig for JavaScript: `allowJs` is on unless it says
+        // otherwise. That includes when it inherits `allowJs: false` through `extends`.
+        if tsconfig.compiler_options.allow_js.is_none() && path.ends_with("jsconfig.json") {
+            tsconfig.compiler_options.allow_js = Some(true);
+        }
         let canonical_directory = canonical_path.parent().unwrap();
         tsconfig.compiler_options.paths_base =
             tsconfig.compiler_options.base_url.as_ref().map_or_else(

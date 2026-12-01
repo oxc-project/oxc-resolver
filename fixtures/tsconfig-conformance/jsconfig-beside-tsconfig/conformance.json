@@ -1,0 +1,13 @@
+{
+  "description": "A directory may have a `tsconfig.json` and a `jsconfig.json`. A file the `tsconfig.json` does not list, here a JavaScript file, belongs to the `jsconfig.json` beside it.",
+  "checks": [
+    {
+      "importer": "src/a.ts",
+      "specifier": "@owner"
+    },
+    {
+      "importer": "src/b.js",
+      "specifier": "@owner"
+    }
+  ]
+}

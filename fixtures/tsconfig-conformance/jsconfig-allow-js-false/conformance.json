@@ -1,0 +1,15 @@
+{
+  "description": "A `jsconfig.json` that turns `allowJs` off lists no JavaScript file.",
+  "checks": [
+    {
+      "importer": "src/a.js",
+      "specifier": "@/b",
+      "deviation": {
+        "auto": {
+          "resolved": "src/b.js",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    }
+  ]
+}

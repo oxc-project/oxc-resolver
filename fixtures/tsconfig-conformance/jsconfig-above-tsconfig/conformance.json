@@ -1,0 +1,17 @@
+{
+  "description": "A file the nearest `tsconfig.json` does not list belongs to a `jsconfig.json` further up that does. A `jsconfig.json` lists TypeScript files too.",
+  "checks": [
+    {
+      "importer": "app/src/index.ts",
+      "specifier": "@owner"
+    },
+    {
+      "importer": "app/scripts/tool.js",
+      "specifier": "@owner"
+    },
+    {
+      "importer": "app/scripts/tool-types.ts",
+      "specifier": "@owner"
+    }
+  ]
+}
