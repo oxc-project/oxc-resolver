@@ -48,3 +48,31 @@ fn auto_discovery_with_base_config_from_symlinked_package() {
     let resolved_path = resolver().resolve_file(dir.join("src/a.ts"), "@/b").map(|r| r.full_path());
     assert_eq!(resolved_path, Ok(dir.join("src/b.ts")));
 }
+
+/// The `paths` a tsconfig inherits through `extends` are built once and shared with the other
+/// tsconfigs inheriting them, unless they are anchored differently.
+#[test]
+fn paths_inherited_by_many_tsconfigs() {
+    let dir = env::current_dir().unwrap().join("fixtures/integration/tsconfig-shared-paths");
+    let resolver = resolver();
+    let resolve = |project: &str, specifier: &str| {
+        let importer = dir.join(project).join("src/index.ts");
+        resolver.resolve_file(importer, specifier).map(|r| r.full_path()).ok()
+    };
+
+    // `a` and `b` inherit `tsconfig.base.json` as is, so they share its `paths`.
+    for project in ["a", "b"] {
+        assert_eq!(resolve(project, "#shared/util"), Some(dir.join("shared/util.ts")), "{project}");
+        assert_eq!(resolve(project, "#lib/x"), Some(dir.join("lib/x.ts")), "{project}");
+    }
+
+    // `c` inherits the same `paths`, but anchors them at its own `baseUrl`.
+    assert_eq!(resolve("c", "#lib/x"), Some(dir.join("c/lib/x.ts")));
+    assert_eq!(resolve("c", "#shared/util"), None);
+
+    // `d` and `e` inherit `tsconfig.template.json`, where `${configDir}` is their own directory.
+    assert_eq!(resolve("d", "#own/only-d"), Some(dir.join("d/src/only-d.ts")));
+    assert_eq!(resolve("e", "#own/only-e"), Some(dir.join("e/src/only-e.ts")));
+    assert_eq!(resolve("d", "#own/only-e"), None);
+    assert_eq!(resolve("e", "#own/only-d"), None);
+}

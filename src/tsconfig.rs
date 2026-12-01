@@ -2,16 +2,17 @@ use std::{
     borrow::Cow,
     cmp::Reverse,
     fmt::Debug,
-    hash::BuildHasherDefault,
+    hash::{BuildHasherDefault, Hash, Hasher},
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use compact_str::CompactString;
+use dashmap::{DashMap, mapref::entry::Entry};
 use indexmap::IndexMap;
 use rustc_hash::FxHasher;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::{
     TsconfigReferences,
@@ -46,6 +47,84 @@ fn substitute_template(path: &Path, config_dir: &Path) -> Option<PathBuf> {
 }
 
 pub type CompilerOptionsPathsMap = IndexMap<String, Vec<PathBuf>, BuildHasherDefault<FxHasher>>;
+
+/// Deserializes `compilerOptions.paths` into an `Arc`, without serde's `rc` feature.
+fn deserialize_paths<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Arc<CompilerOptionsPathsMap>>, D::Error> {
+    Ok(Option::<CompilerOptionsPathsMap>::deserialize(deserializer)?.map(Arc::new))
+}
+
+/// The built `compilerOptions.paths` of every tsconfig, shared between the tsconfigs that
+/// inherit the same `paths` through `extends`.
+///
+/// A monorepo commonly declares one large `paths` map in a base tsconfig that every package
+/// extends. Building that map for each package separately costs time and memory proportional
+/// to `packages * paths`; sharing it costs `paths`.
+///
+/// A build is shared only between tsconfigs that anchor the `paths` the same way. A tsconfig
+/// with its own `baseUrl` gets its own build, and so does every tsconfig inheriting `paths`
+/// in which any target uses `${configDir}`.
+#[derive(Default)]
+pub struct BuiltPathsCache(DashMap<BuiltPathsKey, BuiltPaths, BuildHasherDefault<FxHasher>>);
+
+/// Everything the built `paths` depend on.
+struct BuiltPathsKey {
+    /// The `paths` as declared, identified by address. Holding the `Arc` keeps the address
+    /// from being reused.
+    declared: Arc<CompilerOptionsPathsMap>,
+    paths_base: PathBuf,
+    /// Directory substituted for `${configDir}`; `None` when no path uses the template.
+    config_dir: Option<PathBuf>,
+}
+
+type BuiltPaths = (Arc<CompilerOptionsPathsMap>, Arc<CompiledTsconfigPaths>);
+
+impl PartialEq for BuiltPathsKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.declared, &other.declared)
+            // Compared the way they are hashed.
+            && self.paths_base.as_os_str() == other.paths_base.as_os_str()
+            && self.config_dir.as_deref().map(Path::as_os_str)
+                == other.config_dir.as_deref().map(Path::as_os_str)
+    }
+}
+
+impl Eq for BuiltPathsKey {}
+
+impl Hash for BuiltPathsKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.declared).hash(state);
+        self.paths_base.as_os_str().hash(state);
+        self.config_dir.as_deref().map(Path::as_os_str).hash(state);
+    }
+}
+
+impl BuiltPathsCache {
+    pub fn clear(&self) {
+        self.0.clear();
+    }
+
+    fn get_or_build(&self, key: BuiltPathsKey) -> BuiltPaths {
+        match self.0.entry(key) {
+            Entry::Occupied(entry) => entry.get().clone(),
+            Entry::Vacant(entry) => {
+                // Substitute the template variable and anchor the other paths at `paths_base`.
+                let key = entry.key();
+                let mut paths_map = CompilerOptionsPathsMap::clone(&key.declared);
+                for path in paths_map.values_mut().flatten() {
+                    *path = key
+                        .config_dir
+                        .as_deref()
+                        .and_then(|config_dir| substitute_template(path, config_dir))
+                        .unwrap_or_else(|| key.paths_base.normalize_with(&path));
+                }
+                let compiled = Arc::new(CompiledTsconfigPaths::new(&paths_map));
+                entry.insert((Arc::new(paths_map), compiled)).clone()
+            }
+        }
+    }
+}
 
 /// Project Reference
 ///
@@ -415,7 +494,7 @@ impl TsConfig {
     /// * `paths_base` for resolving paths alias
     /// * `baseUrl` to absolute path
     #[must_use]
-    pub(crate) fn build(mut self) -> Self {
+    pub(crate) fn build(mut self, built_paths: &BuiltPathsCache) -> Self {
         // Only build if should_build is true.
         // This is controlled separately from `root` to avoid cache pollution.
         if !self.should_build {
@@ -462,16 +541,17 @@ impl TsConfig {
             *declaration_dir = path;
         }
 
-        if let Some(paths_map) = &mut self.compiler_options.paths {
-            // Substitute template variable in `tsconfig.compilerOptions.paths`.
-            for paths in paths_map.values_mut() {
-                for path in paths {
-                    *path = substitute_template(path, &config_dir)
-                        .unwrap_or_else(|| self.compiler_options.paths_base.normalize_with(&path));
-                }
-            }
-            self.compiler_options.compiled_paths =
-                Some(Arc::new(CompiledTsconfigPaths::new(paths_map)));
+        // Build `tsconfig.compilerOptions.paths`, or reuse the build of another tsconfig that
+        // inherits the same `paths`.
+        if let Some(declared) = self.compiler_options.paths.take() {
+            let has_template = declared.values().flatten().any(|path| is_template_path(path));
+            let (paths, compiled_paths) = built_paths.get_or_build(BuiltPathsKey {
+                declared,
+                paths_base: self.compiler_options.paths_base.clone(),
+                config_dir: has_template.then_some(config_dir),
+            });
+            self.compiler_options.paths = Some(paths);
+            self.compiler_options.compiled_paths = Some(compiled_paths);
         } else {
             self.compiler_options.compiled_paths = None;
         }
@@ -579,7 +659,10 @@ pub struct CompilerOptions {
     pub base_url: Option<PathBuf>,
 
     /// Path aliases.
-    pub paths: Option<CompilerOptionsPathsMap>,
+    ///
+    /// Shared between the tsconfigs that inherit the same `paths` through `extends`.
+    #[serde(default, deserialize_with = "deserialize_paths")]
+    pub paths: Option<Arc<CompilerOptionsPathsMap>>,
 
     /// Pre-compiled wildcard path aliases for faster runtime matching.
     #[serde(skip)]

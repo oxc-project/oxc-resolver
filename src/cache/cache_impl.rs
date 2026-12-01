@@ -20,6 +20,7 @@ use super::{
 use crate::{
     FileMetadata, FileSystem, PackageJson, ResolveError, ResolveOptions, TsConfig,
     context::ResolveContext as Ctx, package_map::PackageMapCache, path::PathUtil,
+    tsconfig::BuiltPathsCache,
 };
 
 /// Cache implementation used for caching filesystem access.
@@ -30,6 +31,8 @@ pub struct Cache {
     pub(crate) tsconfigs_raw: DashMap<PathBuf, Arc<TsConfig>, BuildHasherDefault<FxHasher>>,
     /// Cache for built/resolved tsconfigs (used for resolution).
     pub(crate) tsconfigs_built: DashMap<PathBuf, Arc<TsConfig>, BuildHasherDefault<FxHasher>>,
+    /// Built `compilerOptions.paths`, shared between the tsconfigs inheriting the same `paths`.
+    pub(crate) tsconfig_paths_built: BuiltPathsCache,
     #[cfg(feature = "yarn_pnp")]
     pub(crate) yarn_pnp_manifest: OnceCell<pnp::Manifest>,
     pub(crate) package_map: Box<PackageMapCache>,
@@ -40,6 +43,7 @@ impl Cache {
         self.paths.clear();
         self.tsconfigs_raw.clear();
         self.tsconfigs_built.clear();
+        self.tsconfig_paths_built.clear();
         self.package_map.clear();
     }
 
@@ -323,7 +327,7 @@ impl Cache {
             self.tsconfigs_raw.insert(path.to_path_buf(), Arc::new(tsconfig.clone()));
             // Build and cache built version
             tsconfig.set_should_build(true);
-            let tsconfig = Arc::new(tsconfig.build());
+            let tsconfig = Arc::new(tsconfig.build(&self.tsconfig_paths_built));
             self.tsconfigs_built.insert(path.to_path_buf(), Arc::clone(&tsconfig));
             Ok(tsconfig)
         } else {
@@ -368,6 +372,7 @@ impl Cache {
             paths: DashMap::with_hasher(BuildHasherDefault::default()),
             tsconfigs_raw: DashMap::with_hasher(BuildHasherDefault::default()),
             tsconfigs_built: DashMap::with_hasher(BuildHasherDefault::default()),
+            tsconfig_paths_built: BuiltPathsCache::default(),
             #[cfg(feature = "yarn_pnp")]
             yarn_pnp_manifest: OnceCell::new(),
             package_map: Box::default(),
