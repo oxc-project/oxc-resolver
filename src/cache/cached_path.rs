@@ -27,9 +27,11 @@ pub struct CachedPathImpl {
     /// Cached `(is_file, is_dir)` filesystem metadata packed into one byte. See
     /// [`CachedMeta`] for the encoding and the rationale for skipping `OnceLock`.
     pub meta: CachedMeta,
-    /// Stored as `Box<Path>` (not `PathBuf`) to save 8 bytes per cached path entry —
-    /// the canonical path is set once and never mutated.
-    pub canonicalized: OnceLock<(Weak<Self>, Box<Path>)>,
+    /// The cache entry of this path's canonical path. A path that is already canonical, the
+    /// common case, points at itself. Only the pointer is stored: the canonical path is the key
+    /// of the entry it points at, and is computed again should that entry be gone after a cache
+    /// clear.
+    pub canonicalized: OnceLock<Weak<Self>>,
     pub node_modules: OnceLock<Option<Weak<Self>>>,
     pub package_json: OnceLock<Option<Arc<PackageJson>>>,
     /// `tsconfig.json` found at path.

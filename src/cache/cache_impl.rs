@@ -5,7 +5,7 @@ use std::{
     hash::{BuildHasherDefault, Hash, Hasher},
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 use dashmap::{DashMap, mapref::entry::Entry};
@@ -398,18 +398,11 @@ impl Cache {
         path: &CachedPath,
         visited: &mut StdHashSet<u64, BuildHasherDefault<IdentityHasher>>,
     ) -> Result<CachedPath, ResolveError> {
-        // Check cache first - if this path was already canonicalized, return the cached result
-        if let Some((weak, path_box)) = path.canonicalized.get() {
-            return weak
-                .upgrade()
-                .map(CachedPath)
-                .or_else(|| {
-                    // Weak pointer upgrade failed - recreate from the stored canonical path
-                    Some(self.value(path_box))
-                })
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "Cached path no longer exists").into()
-                });
+        // Check cache first - if this path was already canonicalized, return the cached result.
+        // The upgrade only fails when the cache was cleared after the result was stored, which
+        // dropped the canonical entry: compute it again below.
+        if let Some(canonical) = path.canonicalized.get().and_then(Weak::upgrade) {
+            return Ok(CachedPath(canonical));
         }
 
         // Check for circular symlink by tracking visited paths in the current canonicalization chain
@@ -491,7 +484,7 @@ impl Cache {
 
         // Cache the result before removing from visited set
         // This ensures parent canonicalization results are cached and reused
-        let _ = path.canonicalized.set((Arc::downgrade(&res.0), res.0.path.clone()));
+        let _ = path.canonicalized.set(Arc::downgrade(&res.0));
 
         // Remove from visited set when unwinding the recursion
         visited.remove(&path.hash);
