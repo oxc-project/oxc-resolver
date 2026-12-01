@@ -1,0 +1,15 @@
+{
+  "description": "Two tsconfigs that extend each other, each with a base of its own. What either ends up with does not depend on which of them was loaded first.",
+  "checks": [
+    {
+      "importer": "a/src/main.ts",
+      "specifier": "@/target",
+      "program": "a/tsconfig.json"
+    },
+    {
+      "importer": "b/src/main.ts",
+      "specifier": "@/target",
+      "program": "b/tsconfig.json"
+    }
+  ]
+}

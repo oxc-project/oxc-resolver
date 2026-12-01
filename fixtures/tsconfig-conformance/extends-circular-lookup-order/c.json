@@ -1,0 +1,10 @@
+{
+  "extends": "./b/tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@/*": [
+        "./x/*"
+      ]
+    }
+  }
+}

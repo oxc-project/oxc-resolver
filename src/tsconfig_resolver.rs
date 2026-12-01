@@ -7,6 +7,7 @@ use crate::{
     CachedPath, Ctx, ResolveError, ResolveOptions, ResolveResult, ResolverImpl, Specifier,
     SpecifierError, TsConfig, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
     path::{PathUtil, is_path_relative},
+    tsconfig::TsconfigCacheable,
 };
 
 #[derive(Default)]
@@ -17,34 +18,36 @@ pub struct TsconfigResolveContext {
     /// back to.
     ///
     /// The tsconfigs after it were loaded with the cycle cut short. What they inherited
-    /// depends on which tsconfig the load started from, so they must not be cached.
+    /// depends on which tsconfig the load started from, so they must not be cached. The
+    /// tsconfig itself must not be cached as one to extend, see [TsconfigCacheable::AsRoot].
     cycle_start: Option<usize>,
 }
 
 impl TsconfigResolveContext {
     /// Runs `cb` with `path` on the stack of tsconfigs being extended.
     ///
-    /// Returns the result of `cb` and whether the tsconfig at `path` was loaded in full, that
-    /// is, not from inside a circular `extends` that was cut short.
+    /// Returns the result of `cb` and where the tsconfig at `path` may be cached, which
+    /// depends on the circular `extends` that was met.
     pub fn with_extended_file<R, T: FnOnce(&mut Self) -> R>(
         &mut self,
         path: PathBuf,
         cb: T,
-    ) -> (R, bool) {
+    ) -> (R, TsconfigCacheable) {
         let depth = self.extended_configs.len();
         self.extended_configs.push(path);
         let result = cb(self);
         self.extended_configs.pop();
-        let complete = match self.cycle_start {
-            Some(start) if start < depth => false,
-            // The cycle led back to this tsconfig, which therefore saw all of it.
+        let cacheable = match self.cycle_start {
+            None => TsconfigCacheable::Yes,
+            Some(start) if start < depth => TsconfigCacheable::No,
+            // The cycle led back to this tsconfig, which therefore saw all of it. A tsconfig
+            // of the cycle that extends this one does not inherit what it has now, though.
             Some(_) => {
                 self.cycle_start = None;
-                true
+                TsconfigCacheable::AsRoot
             }
-            None => true,
         };
-        (result, complete)
+        (result, cacheable)
     }
 
     pub fn is_already_extended(&self, path: &Path) -> bool {
@@ -305,18 +308,18 @@ impl ResolverImpl {
     /// reported (see [TsConfig::diagnostics]) and skipped, so the options that did load still
     /// apply.
     ///
-    /// Returns whether the result may be cached, see [TsconfigResolveContext::cycle_start].
+    /// Returns where the result may be cached, see [TsconfigResolveContext::cycle_start].
     fn extend_tsconfig(
         &self,
         directory: &CachedPath,
         tsconfig: &mut TsConfig,
         ctx: &mut TsconfigResolveContext,
-    ) -> bool {
+    ) -> TsconfigCacheable {
         let specifiers = tsconfig.extends().map(ToString::to_string).collect::<Vec<_>>();
         if specifiers.is_empty() {
-            return true;
+            return TsconfigCacheable::Yes;
         }
-        let (loaded, complete) = ctx.with_extended_file(tsconfig.path().to_owned(), |ctx| {
+        let (loaded, cacheable) = ctx.with_extended_file(tsconfig.path().to_owned(), |ctx| {
             specifiers
                 .iter()
                 .map(|specifier| {
@@ -353,7 +356,7 @@ impl ResolverImpl {
         for base in bases.iter().rev() {
             tsconfig.extend_tsconfig(base);
         }
-        complete
+        cacheable
     }
 
     /// Resolves

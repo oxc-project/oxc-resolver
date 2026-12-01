@@ -55,6 +55,22 @@ fn deserialize_paths<'de, D: Deserializer<'de>>(
     Ok(Option::<CompilerOptionsPathsMap>::deserialize(deserializer)?.map(Arc::new))
 }
 
+/// Where a tsconfig that was just loaded may be cached. A circular `extends` limits it,
+/// because it is cut short at the tsconfig it leads back to, which is a different one for
+/// every tsconfig a load starts from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TsconfigCacheable {
+    /// Everywhere: no circular `extends` was cut short while it was loaded.
+    Yes,
+    /// Only as the tsconfig a load starts from. A circular `extends` led back to this
+    /// tsconfig, so it has what it always gets when a load starts from it. That is not what a
+    /// tsconfig of the cycle inherits from it: for that one, the cycle is cut short elsewhere.
+    AsRoot,
+    /// Nowhere: it was loaded inside a circular `extends` that was cut short, so what it
+    /// inherited depends on where the load started.
+    No,
+}
+
 /// The built `compilerOptions.paths` of every tsconfig, shared between the tsconfigs that
 /// inherit the same `paths` through `extends`.
 ///

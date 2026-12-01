@@ -125,6 +125,30 @@ fn extended_paths_follow_the_extends_chain() {
     assert_eq!(tsconfig.diagnostics(), []);
 }
 
+/// `a/tsconfig.json` and `b/tsconfig.json` extend each other, each after a base of its own.
+/// The circular `extends` is cut short where it leads back to the tsconfig the load started
+/// from, so each of the two gets the `paths` of the other one's base, whichever is loaded first.
+#[test]
+fn circular_extends_does_not_depend_on_lookup_order() {
+    let dir = conformance_fixture("extends-circular-lookup-order");
+    let a = |resolver: &Resolver| {
+        let path = resolver.resolve_file(dir.join("a/src/main.ts"), "@/target");
+        assert_eq!(path.map(|r| r.full_path()), Ok(dir.join("x/target.ts")));
+    };
+    let b = |resolver: &Resolver| {
+        let path = resolver.resolve_file(dir.join("b/src/main.ts"), "@/target");
+        assert_eq!(path.map(|r| r.full_path()), Ok(dir.join("y/target.ts")));
+    };
+
+    let resolver = resolver();
+    a(&resolver);
+    b(&resolver);
+
+    let resolver = self::resolver();
+    b(&resolver);
+    a(&resolver);
+}
+
 /// A tsconfig that is not valid JSON fails the files it is the nearest tsconfig of. It is
 /// skipped for a file that has a nearer tsconfig, whichever of the two is looked up first.
 #[test]
