@@ -1087,10 +1087,43 @@ impl ResolverImpl {
         tsconfig: Option<&TsConfig>,
         ctx: &mut Ctx,
     ) -> ResolveResult {
+        if ctx.tsconfig_module_options.is_some() {
+            return self.load_alias_or_file_with_tsconfig(cached_path, tsconfig, ctx);
+        }
         if let Some(path) = self.load_browser_field_or_alias(cached_path, tsconfig, ctx)? {
             return Ok(Some(path));
         }
-        Ok(self.load_file(cached_path, ctx))
+        Ok(self.load_existing_file(cached_path, ctx))
+    }
+
+    /// [Self::load_alias_or_file] for a resolve whose tsconfig has `customConditions` or
+    /// `moduleSuffixes`. Few do, so this is kept out of the way of the others.
+    ///
+    /// With `moduleSuffixes`, each file that stands for X is looked up in the browser field
+    /// and in `alias` before it is looked for, the way X is without them.
+    #[cold]
+    #[inline(never)]
+    fn load_alias_or_file_with_tsconfig(
+        &self,
+        cached_path: &CachedPath,
+        tsconfig: Option<&TsConfig>,
+        ctx: &mut Ctx,
+    ) -> ResolveResult {
+        let Some(options) = ctx.module_suffixes() else {
+            if let Some(path) = self.load_browser_field_or_alias(cached_path, tsconfig, ctx)? {
+                return Ok(Some(path));
+            }
+            return Ok(self.load_existing_file(cached_path, ctx));
+        };
+        for candidate in self.module_suffix_candidates(cached_path, &options.module_suffixes) {
+            if let Some(path) = self.load_browser_field_or_alias(&candidate, tsconfig, ctx)? {
+                return Ok(Some(path));
+            }
+            if let Some(path) = self.load_existing_file(&candidate, ctx) {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
     }
 
     /// X is a file. With the `moduleSuffixes` of a tsconfig, the file is X with one of the
@@ -1099,8 +1132,7 @@ impl ResolverImpl {
         if ctx.tsconfig_module_options.is_some() {
             return self.load_file_with_tsconfig(cached_path, ctx);
         }
-        (self.is_file(cached_path, ctx) && self.check_restrictions(cached_path.path()))
-            .then(|| cached_path.clone())
+        self.load_existing_file(cached_path, ctx)
     }
 
     /// [Self::load_file] for a resolve whose tsconfig has `customConditions` or
@@ -1112,15 +1144,18 @@ impl ResolverImpl {
         cached_path: &CachedPath,
         ctx: &mut Ctx,
     ) -> Option<CachedPath> {
-        let options = ctx.module_suffixes();
-        let mut is_file =
-            |path: &CachedPath| self.is_file(path, ctx) && self.check_restrictions(path.path());
-        if let Some(options) = options {
-            return self
-                .module_suffix_candidates(cached_path, &options.module_suffixes)
-                .find(|candidate| is_file(candidate));
-        }
-        is_file(cached_path).then(|| cached_path.clone())
+        let Some(options) = ctx.module_suffixes() else {
+            return self.load_existing_file(cached_path, ctx);
+        };
+        self.module_suffix_candidates(cached_path, &options.module_suffixes)
+            .find_map(|candidate| self.load_existing_file(&candidate, ctx))
+    }
+
+    /// X, when it is a file that the restrictions allow.
+    #[inline]
+    fn load_existing_file(&self, cached_path: &CachedPath, ctx: &mut Ctx) -> Option<CachedPath> {
+        (self.is_file(cached_path, ctx) && self.check_restrictions(cached_path.path()))
+            .then(|| cached_path.clone())
     }
 
     /// The files to look for in place of `cached_path`, in this order: one for each of the

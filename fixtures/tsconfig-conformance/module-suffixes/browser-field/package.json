@@ -1,0 +1,9 @@
+{
+  "name": "browser-field",
+  "browser": {
+    "./src/ignored.ios.ts": false,
+    "./src/replaced.ios.ts": "./src/replacement.ts",
+    "./src/plain.ts": "./src/plain.browser.ts",
+    "./src/both.ts": "./src/plain.browser.ts"
+  }
+}

@@ -621,6 +621,32 @@ fn module_suffixes_from_tsconfig() {
     assert_eq!(path, Ok(dir.join("src/util.ios.ts")));
 }
 
+/// With `moduleSuffixes: [".ios", ""]`, the file that stands for `./name` is `name.ios.ts` and
+/// then `name.ts`. Each is looked up in the browser field of `package.json` before it is
+/// looked for, like a file that is found without suffixes.
+#[test]
+fn module_suffixes_go_through_the_browser_field() {
+    let resolver = Resolver::new(ResolveOptions {
+        extensions: vec![".ts".into()],
+        tsconfig: Some(TsconfigDiscovery::Auto),
+        alias_fields: vec![vec!["browser".into()]],
+        ..ResolveOptions::default()
+    });
+    let dir = conformance_fixture("module-suffixes").join("browser-field");
+    let resolve = |specifier: &str| {
+        resolver.resolve_file(dir.join("src/main.ts"), specifier).map(|r| r.full_path())
+    };
+
+    // `"./src/ignored.ios.ts": false`
+    assert_eq!(resolve("./ignored"), Err(ResolveError::Ignored(dir.join("src/ignored.ios.ts"))));
+    // `"./src/replaced.ios.ts": "./src/replacement.ts"`
+    assert_eq!(resolve("./replaced"), Ok(dir.join("src/replacement.ts")));
+    // `"./src/plain.ts": "./src/plain.browser.ts"`, and there is no `plain.ios.ts`.
+    assert_eq!(resolve("./plain"), Ok(dir.join("src/plain.browser.ts")));
+    // `"./src/both.ts": "./src/plain.browser.ts"`, but `both.ios.ts` comes first.
+    assert_eq!(resolve("./both"), Ok(dir.join("src/both.ios.ts")));
+}
+
 #[test]
 fn custom_conditions_from_tsconfig() {
     let new_resolver = |alias_fields| {
