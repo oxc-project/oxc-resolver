@@ -38,7 +38,8 @@ Rust port of [enhanced-resolve], [tsconfig-paths-webpack-plugin] and [tsconfck]
   - support paths alias defined in `tsconfig.compilerOptions.paths`
   - support project references defined `tsconfig.references`
   - support [template variable ${configDir} for substitution of config files directory path](https://github.com/microsoft/TypeScript/pull/58042)
-- Built-in tsconfig discovery ([tsconfck])
+  - support `compilerOptions.customConditions` and `compilerOptions.moduleSuffixes`
+- Built-in tsconfig discovery ([tsconfck]) for `tsconfig.json` and `jsconfig.json`, checked against TypeScript itself (see [TypeScript Configuration](#typescript-configuration))
 - Supports in-memory file system via the `FileSystem` trait.
 - Contains `tracing` instrumentation.
 
@@ -68,7 +69,7 @@ assert(resolver.sync(process.cwd(), "./index.js").path, path.join(cwd, "index.js
 For file-based resolution with automatic tsconfig discovery, use `resolveFileSync` or `resolveFileAsync`:
 
 ```javascript
-const resolver = new ResolverFactory();
+const resolver = new ResolverFactory({ tsconfig: "auto" });
 
 // Resolves from a file path (not directory)
 const result = resolver.resolveFileSync("/path/to/file.ts", "./module");
@@ -80,16 +81,17 @@ const result = await resolver.resolveFileAsync("/path/to/file.ts", "./module");
 **Key Differences:**
 
 - `sync(directory, specifier)` - Takes a **directory path**, uses manually configured tsconfig if provided
-- `resolveFileSync(file, specifier)` - Takes a **file path**, automatically discovers tsconfig.json by traversing parent directories
+- `resolveFileSync(file, specifier)` - Takes a **file path**, with `tsconfig: "auto"` discovers the tsconfig of that file
 
 **Why use `resolveFileSync`?**
 
-When resolving from a specific file (e.g., in bundlers, linters, or language servers), `resolveFileSync` automatically finds the correct `tsconfig.json` by:
+When resolving from a specific file (e.g., in bundlers, linters, or language servers), `resolveFileSync` with `tsconfig: "auto"` finds the tsconfig of that file the way TypeScript finds the project of a file that is open in an editor:
 
-- Traversing parent directories from the file location
-- Respecting TypeScript project references
-- Honoring `include`, `exclude`, and `files` fields to determine which tsconfig applies
-- Ensuring tsconfig `paths` aliases work correctly based on the file's context
+- It starts at the nearest `tsconfig.json` or `jsconfig.json` above the file, and goes further up when that one does not have the file.
+- It follows project `references`, also the ones of a referenced project.
+- The tsconfig that lists the file through `files`, `include` and `exclude` is the one that applies.
+- A file that no tsconfig lists gets the nearest tsconfig. With `tsconfig: "auto-strict"` it gets none.
+- `paths`, `baseUrl`, `rootDirs`, `customConditions` and `moduleSuffixes` of that tsconfig then apply to the resolution.
 
 #### Tsconfig Resolution
 
@@ -267,11 +269,45 @@ See [index.d.ts](https://github.com/oxc-project/oxc-resolver/blob/main/napi/inde
 
 ### TypeScript Configuration
 
-| Field               | Default | Description                                                                                                                                                                          |
-| ------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| tsconfig            | None    | TypeScript related config for resolver                                                                                                                                               |
-| tsconfig.configFile |         | A relative path to the tsconfig file based on `cwd`, or an absolute path to the tsconfig file.                                                                                       |
-| tsconfig.references | `[]`    | - 'auto': inherits from TypeScript config <br/> - `string []`: relative path (based on directory of the referencing tsconfig file) or absolute path of referenced project's tsconfig |
+| Field                   | Default | Description                                                                                                                                                                      |
+| ----------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| tsconfig                | None    | Which tsconfig applies: `'auto'`, `'auto-strict'`, or an object that names one. Without it no tsconfig is read.                                                                  |
+| tsconfig: 'auto'        |         | Discover the tsconfig of the importing file (`resolveFile*`, `resolveDts*`, `findTsconfig*`). A file that no tsconfig lists gets the nearest `tsconfig.json` or `jsconfig.json`. |
+| tsconfig: 'auto-strict' |         | Like `'auto'`, but a file that no tsconfig lists gets no tsconfig, which is what TypeScript does for a file nothing imports.                                                     |
+| tsconfig.configFile     |         | Use this tsconfig for every file. A relative path to the tsconfig file based on `cwd`, or an absolute path to the tsconfig file.                                                 |
+| tsconfig.references     | None    | `'auto'`: follow the `references` of the tsconfig, so that a file gets the referenced project that lists it. Left out: `references` are not followed.                            |
+
+In Rust these are `TsconfigDiscovery::Auto`, `TsconfigDiscovery::AutoStrict` and `TsconfigDiscovery::Manual(TsconfigOptions)`.
+
+What is read from a tsconfig:
+
+| Field                                          | Use                                                                                                                                                 |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `extends`                                      | A path, a package or an array of them. A target that is missing or circular is skipped and reported in `TsConfig::diagnostics()`; the rest applies. |
+| `files`, `include`, `exclude`                  | Decide which tsconfig a file belongs to, with TypeScript's matching rules. Without `exclude`, `outDir` and `declarationDir` are excluded.           |
+| `references`                                   | Followed as a graph, nested references and cycles included.                                                                                         |
+| `compilerOptions.paths`, `baseUrl`, `rootDirs` | Map a specifier before it is resolved. `${configDir}` is substituted.                                                                               |
+| `compilerOptions.customConditions`             | Conditions that match in the `exports` and `imports` of a `package.json`, on top of `conditionNames`.                                               |
+| `compilerOptions.moduleSuffixes`               | Suffixes to look for before the extension of a file: with `[".ios", ""]`, `./util` is `util.ios.ts` when that exists and `util.ts` otherwise.       |
+| `compilerOptions.allowJs`                      | Whether the tsconfig lists JavaScript files. On by default in a `jsconfig.json`.                                                                    |
+| The other `compilerOptions` of `findTsconfig*` | Not used for resolution. They are inherited through `extends` and returned for tools that transform code.                                           |
+
+A key set to `null` is not inherited through `extends`, as in TypeScript.
+
+#### Differences from TypeScript
+
+`just conformance` runs TypeScript and oxc-resolver over the projects in [`fixtures/tsconfig-conformance`](./fixtures/tsconfig-conformance) and compares, for each import, the tsconfig the importing file belongs to and what the specifier resolves to. The differences below are kept on purpose. A scenario that runs into one marks it as a `deviation`, with the reason.
+
+- **A file that no tsconfig lists gets the nearest tsconfig** (`'auto'`). TypeScript has such a file in the project of the file that imports it, and a resolver does not know who imports a file. `'auto-strict'` gives it no tsconfig instead.
+- **A file TypeScript does not compile** (`.vue`, `.svelte`, a `.js` file without `allowJs`) **gets the project around it** (`'auto'`): the nearest tsconfig, or a tsconfig that one references when its `include` covers the file.
+- **An `include` pattern that names an extension lists the files with that extension**: `src/**/*.vue` lists `.vue` files. TypeScript only lists the extensions it compiles.
+- **`baseUrl` still resolves.** TypeScript 7 removed it.
+- **A file inside `node_modules` gets no tsconfig**, so `paths`, `customConditions` and `moduleSuffixes` do not apply to what a dependency imports. TypeScript applies the options of a project to every file of its program.
+- **`extends` accepts more**: a directory that contains a `tsconfig.json`, the `main` of a `package.json`, and the `import` condition before `require` when a package exports both.
+- **A tsconfig that does not parse is not used.** TypeScript uses what it can read of it. The nearest tsconfig of a file fails the resolution when it does not parse; one further up is skipped.
+- **`a.js` and `a.d.ts` stay in a project that also has `a.ts`.** TypeScript drops them, which takes a directory listing to know.
+- **`include` and `exclude` match case-insensitively on Windows and macOS**, case-sensitively elsewhere. TypeScript asks the file system.
+- **`moduleSuffixes` apply to the files TypeScript resolves** (`.ts`, `.tsx`, `.d.ts`, `.js`, `.jsx`, `.json`, `.mts`, `.cts`, `.mjs`, `.cjs`). Any other file is looked for by its own name, with or without `""` in the list. Both `moduleSuffixes` and `customConditions` apply whatever `moduleResolution` is.
 
 ### Unimplemented Options
 
