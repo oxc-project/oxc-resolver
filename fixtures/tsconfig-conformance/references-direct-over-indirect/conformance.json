@@ -3,10 +3,7 @@
   "checks": [
     {
       "importer": "src/main.ts",
-      "specifier": "@owner",
-      "todo": {
-        "auto": "the first reference containing the file wins even when one of its own references contains it too"
-      }
+      "specifier": "@owner"
     }
   ]
 }

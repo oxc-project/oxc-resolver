@@ -7,10 +7,7 @@
     },
     {
       "importer": "other/src/index.ts",
-      "specifier": "@owner",
-      "todo": {
-        "auto": "the owner depends on which file the resolver looked up first"
-      }
+      "specifier": "@owner"
     },
     {
       "importer": "pkg/src/index.ts",
