@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "allowJs": false,
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  }
+}

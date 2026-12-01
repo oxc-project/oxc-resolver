@@ -207,6 +207,13 @@ impl TsConfig {
         } else {
             serde_json::from_slice(&json)?
         };
+        // TypeScript treats `jsconfig.json` as a tsconfig with `allowJs` on unless it
+        // says otherwise, so that it applies to the JavaScript files it is written for.
+        if tsconfig.compiler_options.allow_js.is_none()
+            && path.file_name().is_some_and(|name| name == "jsconfig.json")
+        {
+            tsconfig.compiler_options.allow_js = Some(true);
+        }
         tsconfig.root = root;
         tsconfig.path = path.to_path_buf();
         let canonical_directory = canonical_path.parent().unwrap();

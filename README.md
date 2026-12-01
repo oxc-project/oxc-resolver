@@ -80,7 +80,7 @@ const result = await resolver.resolveFileAsync("/path/to/file.ts", "./module");
 **Key Differences:**
 
 - `sync(directory, specifier)` - Takes a **directory path**, uses manually configured tsconfig if provided
-- `resolveFileSync(file, specifier)` - Takes a **file path**, automatically discovers tsconfig.json by traversing parent directories
+- `resolveFileSync(file, specifier)` - Takes a **file path**, automatically discovers tsconfig.json (or jsconfig.json) by traversing parent directories
 
 **Why use `resolveFileSync`?**
 

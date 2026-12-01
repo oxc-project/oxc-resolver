@@ -34,7 +34,7 @@ pub struct CachedPathImpl {
     pub canonicalized: OnceLock<Weak<Self>>,
     pub node_modules: OnceLock<Option<Weak<Self>>>,
     pub package_json: OnceLock<Option<Arc<PackageJson>>>,
-    /// `tsconfig.json` found at path.
+    /// `tsconfig.json`, or else `jsconfig.json`, found at path.
     pub tsconfig: OnceLock<Option<Arc<TsConfig>>>,
     /// `tsconfig.json` after resolving `references`, `files`, `include` and `extend`.
     pub resolved_tsconfig: OnceLock<Option<Arc<TsConfig>>>,

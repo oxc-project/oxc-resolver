@@ -112,22 +112,25 @@ impl ResolverImpl {
         let mut cache_value = Some(cached_path.clone());
         while let Some(cv) = cache_value {
             if let Some(tsconfig) = cv.tsconfig.get_or_try_init(|| {
-                let tsconfig_path = cv.path.join("tsconfig.json");
-                let tsconfig_path = self.cache.value(&tsconfig_path);
-                if self.is_file(&tsconfig_path, &mut ctx) {
-                    match self.resolve_tsconfig(tsconfig_path.path()) {
-                        Ok(tsconfig) => Ok(Some(tsconfig)),
-                        // Skip unreadable tsconfig files (e.g. permission denied)
-                        // and continue walking parent directories
-                        Err(ResolveError::TsconfigLoadFailed { ref source, .. })
-                            if matches!(source.as_ref(), ResolveError::IOError(_)) =>
-                        {
-                            Ok(None)
-                        }
-                        Err(e) => Err(e),
+                // A JavaScript project configures `paths` in `jsconfig.json`, which
+                // editors read like a tsconfig. `tsconfig.json` wins when both exist.
+                let Some(tsconfig_path) = ["tsconfig.json", "jsconfig.json"]
+                    .into_iter()
+                    .map(|name| self.cache.value(&cv.path.join(name)))
+                    .find(|path| self.is_file(path, &mut ctx))
+                else {
+                    return Ok(None);
+                };
+                match self.resolve_tsconfig(tsconfig_path.path()) {
+                    Ok(tsconfig) => Ok(Some(tsconfig)),
+                    // Skip unreadable tsconfig files (e.g. permission denied)
+                    // and continue walking parent directories
+                    Err(ResolveError::TsconfigLoadFailed { ref source, .. })
+                        if matches!(source.as_ref(), ResolveError::IOError(_)) =>
+                    {
+                        Ok(None)
                     }
-                } else {
-                    Ok(None)
+                    Err(e) => Err(e),
                 }
             })? {
                 // Return the nearest tsconfig that owns the file (directly via

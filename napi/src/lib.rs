@@ -250,7 +250,7 @@ impl ResolverFactory {
 
     /// Synchronously resolve `specifier` at an absolute path to a `file`.
     ///
-    /// This method automatically discovers tsconfig.json by traversing parent directories.
+    /// This method automatically discovers tsconfig.json (or jsconfig.json) by traversing parent directories.
     #[allow(clippy::needless_pass_by_value)]
     #[napi]
     pub fn resolve_file_sync(&self, file: String, request: String) -> ResolveResult {
@@ -260,7 +260,7 @@ impl ResolverFactory {
 
     /// Asynchronously resolve `specifier` at an absolute path to a `file`.
     ///
-    /// This method automatically discovers tsconfig.json by traversing parent directories.
+    /// This method automatically discovers tsconfig.json (or jsconfig.json) by traversing parent directories.
     #[allow(clippy::needless_pass_by_value)]
     #[napi]
     pub fn resolve_file_async(&self, file: String, request: String) -> AsyncTask<ResolveFileTask> {

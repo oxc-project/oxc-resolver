@@ -34,13 +34,13 @@ export declare class ResolverFactory {
   /**
    * Synchronously resolve `specifier` at an absolute path to a `file`.
    *
-   * This method automatically discovers tsconfig.json by traversing parent directories.
+   * This method automatically discovers tsconfig.json (or jsconfig.json) by traversing parent directories.
    */
   resolveFileSync(file: string, request: string): ResolveResult
   /**
    * Asynchronously resolve `specifier` at an absolute path to a `file`.
    *
-   * This method automatically discovers tsconfig.json by traversing parent directories.
+   * This method automatically discovers tsconfig.json (or jsconfig.json) by traversing parent directories.
    */
   resolveFileAsync(file: string, request: string): Promise<ResolveResult>
   /**

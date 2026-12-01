@@ -561,6 +561,8 @@ impl std::fmt::Debug for Restriction {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TsconfigDiscovery {
+    /// Use the nearest `tsconfig.json`, or `jsconfig.json` when a directory has no
+    /// `tsconfig.json`, that includes the importing file.
     Auto,
     Manual(TsconfigOptions),
 }

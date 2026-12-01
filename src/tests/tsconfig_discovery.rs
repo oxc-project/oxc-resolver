@@ -121,3 +121,59 @@ fn tsconfig_discovery_with_inherited_include_from_subdirectory() {
     let resolved_path = resolver.resolve_file(&importer, "@/b").map(|r| r.full_path());
     assert_eq!(resolved_path, Ok(f.join("src/b.ts")));
 }
+
+/// A JavaScript project keeps its `paths` in `jsconfig.json`; editors read it
+/// like a tsconfig, so `Auto` discovers it when a directory has no `tsconfig.json`.
+/// It does not set `allowJs`, which TypeScript turns on for a `jsconfig.json`, so
+/// the config owns the `.jsx` file that imports through its alias.
+#[test]
+fn jsconfig_discovered_without_tsconfig() {
+    let f = super::fixture_root().join("tsconfig/cases/jsconfig");
+
+    let resolver = Resolver::new(ResolveOptions {
+        tsconfig: Some(TsconfigDiscovery::Auto),
+        ..ResolveOptions::default()
+    });
+
+    let importer = f.join("source/app.jsx");
+    let tsconfig = resolver.find_tsconfig(&importer).unwrap().unwrap();
+    assert_eq!(tsconfig.path, f.join("jsconfig.json"));
+
+    let resolved_path =
+        resolver.resolve_file(&importer, "source/styles/application.css").map(|r| r.full_path());
+    assert_eq!(resolved_path, Ok(f.join("source/styles/application.css")));
+}
+
+/// `tsconfig.json` wins over a `jsconfig.json` in the same directory.
+#[test]
+fn tsconfig_preferred_over_jsconfig() {
+    let f = super::fixture_root().join("tsconfig/cases/jsconfig-and-tsconfig");
+
+    let resolver = Resolver::new(ResolveOptions {
+        tsconfig: Some(TsconfigDiscovery::Auto),
+        ..ResolveOptions::default()
+    });
+
+    let importer = f.join("index.js");
+    let tsconfig = resolver.find_tsconfig(&importer).unwrap().unwrap();
+    assert_eq!(tsconfig.path, f.join("tsconfig.json"));
+
+    let resolved_path = resolver.resolve_file(&importer, "@/foo").map(|r| r.full_path());
+    assert_eq!(resolved_path, Ok(f.join("ts/foo.js")));
+}
+
+/// A `jsconfig.json` that turns `allowJs` off explicitly keeps it off, so it does
+/// not own `.js` files and its alias does not apply to them.
+#[test]
+fn jsconfig_explicit_allow_js_false_is_kept() {
+    let f = super::fixture_root().join("tsconfig/cases/jsconfig-allow-js-false");
+
+    let resolver = Resolver::new(ResolveOptions {
+        tsconfig: Some(TsconfigDiscovery::Auto),
+        ..ResolveOptions::default()
+    });
+
+    let importer = f.join("app.js");
+    let not_owned = resolver.resolve_file(&importer, "@/foo").map(|r| r.full_path());
+    assert_eq!(not_owned, Err(ResolveError::NotFound("@/foo".into())));
+}
