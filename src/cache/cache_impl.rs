@@ -275,36 +275,19 @@ impl Cache {
         path: &Path,
         callback: F,
     ) -> Result<Arc<TsConfig>, ResolveError> {
-        // For root=true (caller tsconfig), check built cache first
-        if root && let Some(tsconfig) = self.tsconfigs_built.get(path) {
-            return Ok(Arc::clone(tsconfig.value()));
+        if let Some(tsconfig) = self.cached_tsconfig(root, path) {
+            return Ok(tsconfig);
         }
-
-        // Check raw cache (callback applied, not built) - only for root=false
-        // For root=true, we need to run the callback to ensure extends are processed
-        if !root && let Some(tsconfig) = self.tsconfigs_raw.get(path) {
-            return Ok(Arc::clone(tsconfig.value()));
+        // A tsconfig is cached under the path of its file, so it is loaded once whether it is
+        // asked for as `./project`, `./project/tsconfig` or `./project/tsconfig.json`.
+        let tsconfig_path = self.tsconfig_file_path(path);
+        if *tsconfig_path != *path
+            && let Some(tsconfig) = self.cached_tsconfig(root, &tsconfig_path)
+        {
+            return Ok(tsconfig);
         }
 
         // Not in any cache, parse from file.
-        // Classify file/dir via the cached `lstat` (which the canonicalization below reuses)
-        // instead of a standalone `stat`. For a regular file/dir the two agree; only follow the
-        // link with a `stat` when `path` is actually a symlink, preserving the symlink-following
-        // classification while saving one metadata syscall per tsconfig in the common case.
-        let cached_path = self.value(path);
-        let meta = match cached_path.link_metadata(self.fs()) {
-            Some(m) if m.is_symlink() => self.fs.metadata(path).ok(),
-            other => other,
-        };
-        let tsconfig_path = if meta.is_some_and(|m| m.is_file) {
-            Cow::Borrowed(path)
-        } else if meta.is_some_and(|m| m.is_dir) {
-            Cow::Owned(path.join("tsconfig.json"))
-        } else {
-            let mut os_string = path.to_path_buf().into_os_string();
-            os_string.push(".json");
-            Cow::Owned(PathBuf::from(os_string))
-        };
         let tsconfig_string = self.fs.read_to_string(&tsconfig_path).map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {
                 ResolveError::TsconfigNotFound(path.to_path_buf())
@@ -336,23 +319,55 @@ impl Cache {
         let cache_raw = cacheable == TsconfigCacheable::Yes;
         if root {
             if cache_raw {
-                self.tsconfigs_raw.insert(path.to_path_buf(), Arc::new(tsconfig.clone()));
+                self.tsconfigs_raw.insert(tsconfig_path.to_path_buf(), Arc::new(tsconfig.clone()));
             }
             // Build and cache built version
             tsconfig.set_should_build(true);
             let tsconfig = Arc::new(tsconfig.build(&self.tsconfig_paths_built));
             // The built version is only handed to a load that starts from this tsconfig.
             if cacheable != TsconfigCacheable::No {
-                self.tsconfigs_built.insert(path.to_path_buf(), Arc::clone(&tsconfig));
+                self.tsconfigs_built.insert(tsconfig_path.into_owned(), Arc::clone(&tsconfig));
             }
             Ok(tsconfig)
         } else {
             // Return unbuilt version
             let tsconfig = Arc::new(tsconfig);
             if cache_raw {
-                self.tsconfigs_raw.insert(path.to_path_buf(), Arc::clone(&tsconfig));
+                self.tsconfigs_raw.insert(tsconfig_path.into_owned(), Arc::clone(&tsconfig));
             }
             Ok(tsconfig)
+        }
+    }
+
+    /// The tsconfig cached under `path`: built for `root`, with only its `extends` applied
+    /// otherwise.
+    fn cached_tsconfig(&self, root: bool, path: &Path) -> Option<Arc<TsConfig>> {
+        let tsconfigs = if root { &self.tsconfigs_built } else { &self.tsconfigs_raw };
+        tsconfigs.get(path).map(|tsconfig| Arc::clone(tsconfig.value()))
+    }
+
+    /// The tsconfig file that `path` names: `path` itself when it is a file, the
+    /// `tsconfig.json` in it when it is a directory, and otherwise `path` with `.json` appended.
+    ///
+    /// The path is only extended, never resolved through symlinks: a tsconfig keeps the path
+    /// it was reached by.
+    pub(crate) fn tsconfig_file_path<'a>(&self, path: &'a Path) -> Cow<'a, Path> {
+        // Classify file/dir via the cached `lstat` (which canonicalizing the tsconfig reuses)
+        // instead of a standalone `stat`. For a regular file/dir the two agree; only follow the
+        // link with a `stat` when `path` is actually a symlink, preserving the symlink-following
+        // classification while saving one metadata syscall per tsconfig in the common case.
+        let meta = match self.value(path).link_metadata(self.fs()) {
+            Some(m) if m.is_symlink() => self.fs.metadata(path).ok(),
+            other => other,
+        };
+        if meta.is_some_and(|m| m.is_file) {
+            Cow::Borrowed(path)
+        } else if meta.is_some_and(|m| m.is_dir) {
+            Cow::Owned(path.join("tsconfig.json"))
+        } else {
+            let mut os_string = path.to_path_buf().into_os_string();
+            os_string.push(".json");
+            Cow::Owned(PathBuf::from(os_string))
         }
     }
 

@@ -1,0 +1,9 @@
+{
+  "description": "A file listed by two projects that reference each other belongs to the first of them.",
+  "checks": [
+    {
+      "importer": "src/main.ts",
+      "specifier": "@owner"
+    }
+  ]
+}

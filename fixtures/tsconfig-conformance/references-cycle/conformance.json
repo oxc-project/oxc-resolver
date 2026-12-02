@@ -7,10 +7,7 @@
     },
     {
       "importer": "src/b/main.ts",
-      "specifier": "@owner",
-      "todo": {
-        "auto": "references of a referenced project are not followed"
-      }
+      "specifier": "@owner"
     }
   ]
 }

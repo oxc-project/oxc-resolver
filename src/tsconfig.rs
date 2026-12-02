@@ -11,7 +11,7 @@ use std::{
 use compact_str::CompactString;
 use dashmap::{DashMap, mapref::entry::Entry};
 use indexmap::IndexMap;
-use rustc_hash::FxHasher;
+use rustc_hash::{FxHashSet, FxHasher};
 use serde::{Deserialize, Deserializer};
 
 use crate::{
@@ -201,10 +201,24 @@ pub struct TsConfig {
 
     /// Resolved project references, in the order of [TsConfig::references].
     ///
+    /// Each of them has its own references resolved, so this is the root of the whole graph of
+    /// projects.
+    ///
     /// A reference that could not be loaded is left out and reported in
-    /// [TsConfig::diagnostics].
+    /// [TsConfig::diagnostics]. So is, without a report, a reference that closes a cycle: one
+    /// to a tsconfig that this tsconfig was reached from.
     #[serde(skip)]
     pub references_resolved: Vec<Arc<Self>>,
+
+    /// The tsconfig files of the references left out of `references_resolved` because they
+    /// close a cycle.
+    #[serde(skip)]
+    references_cut: Vec<PathBuf>,
+
+    /// Whether a reference was left out of `references_resolved` here or in a tsconfig that
+    /// can be reached through it.
+    #[serde(skip)]
+    in_reference_cycle: bool,
 
     /// See [TsConfig::extended_paths].
     #[serde(skip)]
@@ -350,6 +364,15 @@ impl TsConfig {
     #[must_use]
     pub fn diagnostics(&self) -> &[TsconfigDiagnostic] {
         &self.diagnostics
+    }
+
+    /// Sets the tsconfigs this tsconfig references: those that were loaded, and the files of
+    /// those left out because they lead back to a tsconfig this one was reached from.
+    pub(crate) fn set_references(&mut self, resolved: Vec<Arc<Self>>, cut: Vec<PathBuf>) {
+        self.in_reference_cycle =
+            !cut.is_empty() || resolved.iter().any(|tsconfig| tsconfig.in_reference_cycle);
+        self.references_resolved = resolved;
+        self.references_cut = cut;
     }
 
     /// Records a problem with this tsconfig that does not stop it from being used.
@@ -662,19 +685,48 @@ impl TsConfig {
         path: &Path,
         specifier: &str,
     ) -> Vec<PathBuf> {
-        for tsconfig in &self.references_resolved {
+        let mut paths = Vec::new();
+        self.any_referenced_tsconfig(|tsconfig| {
             if path.starts_with(&tsconfig.compiler_options.paths_base) {
                 // A referenced project that has no mapping for this specifier must not
                 // shadow its parent's `paths`. A reference commonly lives in the same
                 // directory as the parent (e.g. `tsconfig.json` + `tsconfig.node.json`),
                 // so `paths_base` alone does not establish ownership.
-                let paths = tsconfig.resolve_path_alias(specifier);
-                if !paths.is_empty() {
-                    return paths;
+                paths = tsconfig.resolve_path_alias(specifier);
+            }
+            !paths.is_empty()
+        });
+        if paths.is_empty() { self.resolve_path_alias(specifier) } else { paths }
+    }
+
+    /// Whether `predicate` holds for a tsconfig that can be reached through `references`.
+    ///
+    /// The tsconfigs are tried nearest first (breadth first, in the order they are listed),
+    /// each of them once, and this tsconfig is not one of them.
+    fn any_referenced_tsconfig(&self, mut predicate: impl FnMut(&Self) -> bool) -> bool {
+        // Most projects reference no project that has references of its own.
+        if self.references_resolved.iter().any(|tsconfig| predicate(tsconfig)) {
+            return true;
+        }
+        if self.references_resolved.iter().all(|tsconfig| tsconfig.references_resolved.is_empty()) {
+            return false;
+        }
+        let mut seen = FxHashSet::from_iter([self.path()]);
+        seen.extend(self.references_resolved.iter().map(|tsconfig| tsconfig.path()));
+        let mut queue = self.references_resolved.iter().collect::<Vec<_>>();
+        let mut next = 0;
+        while let Some(tsconfig) = queue.get(next) {
+            next += 1;
+            for reference in &tsconfig.references_resolved {
+                if seen.insert(reference.path()) {
+                    if predicate(reference) {
+                        return true;
+                    }
+                    queue.push(reference);
                 }
             }
         }
-        self.resolve_path_alias(specifier)
+        false
     }
 
     /// Resolves the given `specifier` within the project configured by this
@@ -846,46 +898,124 @@ fn to_forward_slashes(s: Cow<'_, str>) -> Cow<'_, str> {
     if s.contains('\\') { Cow::Owned(s.replace('\\', "/")) } else { s }
 }
 
+/// How a file relates to the files a tsconfig lists through `files`, `include` and `exclude`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ownership {
+    /// The tsconfig does not list the file.
+    None,
+    /// The tsconfig lists the file, and so does a tsconfig it references, directly or not.
+    /// To TypeScript such a file is a source file of the referenced project.
+    Shared,
+    /// The tsconfig lists the file and nothing it references does.
+    Direct,
+}
+
+/// The search for the tsconfig that owns a file, the way TypeScript's project service finds the
+/// default project of a file that is open in an editor (`findOrCreateDefaultConfiguredProject`
+/// in `internal/project/projectcollectionbuilder.go`).
+///
+/// A tsconfig and what it references are searched breadth first: the tsconfig, then its
+/// references in the order they are listed, then theirs. The first tsconfig that owns the file
+/// by itself is the answer ([Ownership::Direct]). One that shares the file with a tsconfig it
+/// references ([Ownership::Shared]) is kept as a fallback while the search goes on.
+///
+/// The same search continues with each tsconfig further up the directory tree. It does not
+/// look twice at a tsconfig, and a fallback found further up replaces one found nearer.
+///
+/// What TypeScript goes by is the program of a project, which also has the files it reaches
+/// through imports. A resolver does not know those, so a tsconfig owns the files it lists.
+pub struct OwnerSearch<'a> {
+    /// The file to find the owner of.
+    path: &'a Path,
+    /// Loads the tsconfig at a path, with its references.
+    load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
+    /// The tsconfig files that do not own the file directly.
+    searched: FxHashSet<PathBuf>,
+    fallback: Option<Arc<TsConfig>>,
+}
+
+impl<'a> OwnerSearch<'a> {
+    pub fn new(path: &'a Path, load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>) -> Self {
+        Self { path, load, searched: FxHashSet::default(), fallback: None }
+    }
+
+    /// Searches `tsconfig` and what it references for the tsconfig that owns the file directly.
+    pub fn search(&mut self, tsconfig: &Arc<TsConfig>) -> Option<Arc<TsConfig>> {
+        let mut fallback = None;
+        let mut queue: Vec<&Arc<TsConfig>> = Vec::new();
+        let mut next = 0;
+        let mut current = tsconfig;
+        loop {
+            if !self.searched.contains(current.path()) {
+                match self.ownership(current) {
+                    Ownership::Direct => return Some(Arc::clone(current)),
+                    Ownership::Shared if fallback.is_none() => fallback = Some(current),
+                    Ownership::Shared | Ownership::None => {}
+                }
+                self.searched.insert(current.path().to_path_buf());
+                // A reference that was left out leads back to a tsconfig this search came
+                // through, so the tsconfigs in `references_resolved` are all there is to see.
+                queue.extend(&current.references_resolved);
+            }
+            let Some(reference) = queue.get(next) else { break };
+            current = reference;
+            next += 1;
+        }
+        if let Some(fallback) = fallback {
+            self.fallback = Some(Arc::clone(fallback));
+        }
+        None
+    }
+
+    /// The tsconfig to use when no tsconfig owns the file directly: one that shares it with a
+    /// tsconfig it references.
+    pub fn into_fallback(self) -> Option<Arc<TsConfig>> {
+        self.fallback
+    }
+
+    fn ownership(&self, tsconfig: &Arc<TsConfig>) -> Ownership {
+        let lists_file = |tsconfig: &TsConfig| tsconfig.is_file_included_in_tsconfig(self.path);
+        if !lists_file(tsconfig) {
+            return Ownership::None;
+        }
+        let shared = if tsconfig.in_reference_cycle {
+            self.any_referenced_tsconfig_in_cycle(tsconfig, lists_file)
+        } else {
+            tsconfig.any_referenced_tsconfig(lists_file)
+        };
+        if shared { Ownership::Shared } else { Ownership::Direct }
+    }
+
+    /// [TsConfig::any_referenced_tsconfig] for a `tsconfig` with references that form a cycle.
+    ///
+    /// Then some tsconfig has a reference left out of its `references_resolved`. That
+    /// reference still counts for what can be reached, so the tsconfig it names is loaded.
+    fn any_referenced_tsconfig_in_cycle(
+        &self,
+        tsconfig: &Arc<TsConfig>,
+        predicate: impl Fn(&TsConfig) -> bool,
+    ) -> bool {
+        let mut seen = FxHashSet::from_iter([tsconfig.path().to_path_buf()]);
+        let mut queue = vec![Arc::clone(tsconfig)];
+        let mut next = 0;
+        while let Some(current) = queue.get(next).cloned() {
+            next += 1;
+            let cut = current.references_cut.iter().filter_map(|path| (self.load)(path));
+            for reference in current.references_resolved.iter().cloned().chain(cut) {
+                if seen.insert(reference.path().to_path_buf()) {
+                    if predicate(&reference) {
+                        return true;
+                    }
+                    queue.push(reference);
+                }
+            }
+        }
+        false
+    }
+}
+
 /// Tsconfig resolver
 impl TsConfig {
-    pub(crate) fn resolve_tsconfig_solution(tsconfig: Arc<Self>, path: &Path) -> Arc<Self> {
-        if !tsconfig.references_resolved.is_empty()
-            && let Some(solution_tsconfig) = tsconfig
-                .references_resolved
-                .iter()
-                .find(|referenced| referenced.is_file_included_in_tsconfig(path))
-                .map(Arc::clone)
-        {
-            return solution_tsconfig;
-        }
-        tsconfig
-    }
-
-    /// Whether this tsconfig (directly or via a referenced sub-project) claims
-    /// ownership of `path`. Used by tsconfig auto-discovery to decide whether
-    /// to keep walking up to an ancestor `tsconfig.json` when the nearest one
-    /// doesn't actually cover the file via its `files` / `include` / `exclude`
-    /// or via a matching reference.
-    pub(crate) fn claims_ownership_of(&self, path: &Path) -> bool {
-        // Any matching reference claims ownership (consistent with
-        // resolve_tsconfig_solution).
-        if self.references_resolved.iter().any(|r| r.is_file_included_in_tsconfig(path)) {
-            return true;
-        }
-        // Solution-style configs (have `references` and explicit empty
-        // `files` / `include`) never claim files themselves. Per the
-        // TypeScript spec, an *omitted* `include` defaults to `**/*`, so it
-        // must fall through to `is_file_included_in_tsconfig`; only an
-        // explicit empty array means "own no files".
-        let is_solution_style = !self.references_resolved.is_empty()
-            && matches!(self.files.as_deref(), Some([]))
-            && matches!(self.include.as_deref(), Some([]));
-        if is_solution_style {
-            return false;
-        }
-        self.is_file_included_in_tsconfig(path)
-    }
-
     fn is_file_included_in_tsconfig(&self, path: &Path) -> bool {
         // 1. Check files array (highest priority - overrides exclude)
         if self.files.as_ref().is_some_and(|files| files.iter().any(|file| Path::new(file) == path))

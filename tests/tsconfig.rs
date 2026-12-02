@@ -2,7 +2,9 @@
 
 use std::{env, path::PathBuf};
 
-use oxc_resolver::{ResolveError, ResolveOptions, Resolver, TsconfigDiscovery};
+use oxc_resolver::{
+    ResolveError, ResolveOptions, Resolver, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
+};
 
 fn fixture() -> PathBuf {
     env::current_dir().unwrap().join("fixtures/integration/tsconfig-symlink")
@@ -199,4 +201,83 @@ fn extends_looks_up_a_package() {
             resolver.resolve_file(dir.join("src/b.ts"), "@/a").map(|r| r.full_path());
         assert_eq!(resolved_path, Ok(dir.join(expected)), "{scenario}");
     }
+}
+
+/// Project references are a graph: a file belongs to the project that lists it, however many
+/// references away, and each project maps `@owner` to a file of its own.
+#[test]
+fn references_form_a_graph() {
+    let resolver = resolver();
+    for (scenario, importer, owner) in [
+        // A reference of a reference.
+        ("references-nested", "src/main.ts", "owner/leaf.ts"),
+        // Projects that reference each other.
+        ("references-cycle", "src/a/main.ts", "owner/a.ts"),
+        ("references-cycle", "src/b/main.ts", "owner/b.ts"),
+        // A file listed by two projects that reference each other belongs to the first.
+        ("references-cycle-shared-file", "src/main.ts", "owner/a.ts"),
+        // `tsconfig.a.json` lists the file, but so does a project it references, which makes
+        // it a file of that project. `tsconfig.b.json`, the next reference, lists it alone.
+        ("references-direct-over-indirect", "src/main.ts", "owner/b.ts"),
+    ] {
+        let dir = conformance_fixture(scenario);
+        let resolved_path =
+            resolver.resolve_file(dir.join(importer), "@owner").map(|r| r.full_path());
+        assert_eq!(resolved_path, Ok(dir.join(owner)), "{scenario} {importer}");
+    }
+}
+
+/// Which project owns a file does not depend on the files that were looked up before it.
+#[test]
+fn references_owner_does_not_depend_on_lookup_order() {
+    let dir = conformance_fixture("references-lookup-order");
+    let checks = [
+        // In no project: `pkg/tsconfig.lib.json` only includes `pkg/src`.
+        ("pkg/generated/index.ts", None),
+        ("other/src/index.ts", Some("other/owner.ts")),
+        ("pkg/src/index.ts", Some("pkg/owner.ts")),
+    ];
+    let check = |resolver: &Resolver, (importer, owner): (&str, Option<&str>)| {
+        let resolved_path =
+            resolver.resolve_file(dir.join(importer), "@owner").map(|r| r.full_path());
+        assert_eq!(resolved_path.ok(), owner.map(|owner| dir.join(owner)), "{importer}");
+    };
+
+    let forward = resolver();
+    for importer_and_owner in checks {
+        check(&forward, importer_and_owner);
+    }
+    let backward = resolver();
+    for importer_and_owner in checks.into_iter().rev() {
+        check(&backward, importer_and_owner);
+    }
+}
+
+/// A configured tsconfig stands for the whole graph of projects it references.
+#[test]
+fn manual_tsconfig_follows_nested_references() {
+    let dir = conformance_fixture("references-nested");
+    let resolver = Resolver::new(ResolveOptions {
+        extensions: vec![".ts".into()],
+        tsconfig: Some(TsconfigDiscovery::Manual(TsconfigOptions {
+            config_file: dir.join("tsconfig.json"),
+            references: TsconfigReferences::Auto,
+        })),
+        ..ResolveOptions::default()
+    });
+    let owner = Ok(dir.join("owner/leaf.ts"));
+
+    // `tsconfig.json` references `tsconfig.mid.json`, which references `tsconfig.leaf.json`.
+    let tsconfig = resolver.resolve_tsconfig(dir.join("tsconfig.json")).unwrap();
+    let mid = &tsconfig.references_resolved[0];
+    assert_eq!(mid.path, dir.join("tsconfig.mid.json"));
+    assert_eq!(mid.references_resolved[0].path, dir.join("tsconfig.leaf.json"));
+
+    // An importing file belongs to `tsconfig.leaf.json`, which lists it.
+    let resolved_path = resolver.resolve_file(dir.join("src/main.ts"), "@owner");
+    assert_eq!(resolved_path.map(|r| r.full_path()), owner);
+
+    // Without an importing file, the `paths` of every project in the graph are tried.
+    let resolved_path = resolver.resolve(dir.join("src"), "@owner");
+    assert_eq!(resolved_path.map(|r| r.full_path()), owner);
 }
