@@ -3,10 +3,7 @@
   "checks": [
     {
       "importer": "src/b.ts",
-      "specifier": "@/a",
-      "todo": {
-        "auto": "package.json#tsconfig is not read, so the base config is not found"
-      }
+      "specifier": "@/a"
     }
   ]
 }
