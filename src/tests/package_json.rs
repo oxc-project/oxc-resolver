@@ -27,6 +27,70 @@ fn test() {
     }
 }
 
+/// The `package.json` of the package directory is found without reading the directories
+/// between it and the resolved file.
+#[test]
+fn nested_directories_are_not_read() {
+    use crate::ResolveContext;
+
+    let f = super::fixture_root().join("integration/misc");
+    let package = f.join("node_modules/package-json-nested");
+    let request = "package-json-nested/foo/bar/baz/index.js";
+
+    let mut ctx = ResolveContext::default();
+    let resolution = Resolver::default().resolve_with_context(&f, request, None, &mut ctx).unwrap();
+
+    assert_eq!(resolution.path(), package.join("foo/bar/baz/index.js"));
+    assert_eq!(
+        resolution.package_json().map(|p| p.path.clone()),
+        Some(package.join("package.json"))
+    );
+    for nested in ["foo", "foo/bar", "foo/bar/baz"] {
+        let package_json = package.join(nested).join("package.json");
+        assert!(!ctx.file_dependencies.contains(&package_json), "{package_json:?}");
+        assert!(!ctx.missing_dependencies.contains(&package_json), "{package_json:?}");
+    }
+}
+
+/// A package directory without a `package.json` takes the one closest to it.
+#[test]
+fn package_directory_without_package_json() {
+    let f = super::fixture_root().join("integration/misc");
+    let package = f.join("node_modules/package-json-nested-only");
+
+    let resolver = Resolver::default();
+
+    let data = [
+        ("package-json-nested-only", None),
+        ("package-json-nested-only/dir/sub", Some("dir")),
+        ("package-json-nested-only/dir/sub/index.js", Some("dir")),
+    ];
+
+    for (request, name) in data {
+        let package_json = resolver.resolve(&f, request).unwrap().package_json().cloned();
+        let package_json_path = package_json.as_ref().map(|p| p.path.clone());
+        let package_json_name = package_json.as_ref().and_then(|p| p.name());
+        assert_eq!(package_json_path, name.map(|_| package.join("dir/package.json")), "{request}");
+        assert_eq!(package_json_name, name, "{request}");
+    }
+}
+
+/// An invalid `package.json` below the package directory is not read, so it fails nothing.
+#[test]
+fn nested_invalid_package_json() {
+    let f = super::fixture_root().join("integration/misc");
+    let package = f.join("node_modules/package-json-nested-invalid");
+
+    let resolution =
+        Resolver::default().resolve(&f, "package-json-nested-invalid/invalid/index.js").unwrap();
+
+    assert_eq!(resolution.path(), package.join("invalid/index.js"));
+    assert_eq!(
+        resolution.package_json().map(|p| p.path.clone()),
+        Some(package.join("package.json"))
+    );
+}
+
 #[test]
 fn adjacent_to_node_modules() {
     let f = super::fixture_root().join("integration/misc");

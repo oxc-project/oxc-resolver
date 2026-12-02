@@ -383,39 +383,48 @@ impl ResolverImpl {
         // Algorithm:
         // Find `node_modules/package/package.json`
         // or the first package.json if the path is not inside node_modules.
-        let inside_node_modules = cached_path.inside_node_modules();
-        if inside_node_modules {
-            let mut last = None;
-            // Go up directories when the querying path is not a directory
-            let mut cp = cached_path.clone();
-            if !self.is_dir(&cp, ctx)
-                && let Some(cv) = cp.parent(&self.cache)
-            {
-                cp = cv;
-            }
-            let mut cp = Some(cp);
-            while let Some(p) = cp {
-                if p.is_node_modules() {
-                    break;
-                }
-                let parent = p.parent(&self.cache);
-                // Skip /node_modules/@scope/package.json
-                if let Some(parent) = &parent
-                    && parent.is_node_modules()
-                    && let Some(filename) = p.path().file_name()
-                    && filename.as_encoded_bytes().starts_with(b"@")
-                {
-                    break;
-                }
-                if let Some(package_json) = self.cache.get_package_json(&p, &self.options, ctx)? {
-                    last = Some(package_json);
-                }
-                cp = parent;
-            }
-            Ok(last)
-        } else {
-            self.cache.find_package_json(cached_path, &self.options, ctx)
+        if !cached_path.inside_node_modules() {
+            return self.cache.find_package_json(cached_path, &self.options, ctx);
         }
+        // Go up directories when the querying path is not a directory
+        let mut dir = cached_path.clone();
+        if !self.is_dir(&dir, ctx)
+            && let Some(parent) = dir.parent(&self.cache)
+        {
+            dir = parent;
+        }
+        self.package_json_closest_to_node_modules(&dir, ctx)
+    }
+
+    /// The `package.json` closest to `node_modules`, looking in `dir` and in the directories
+    /// between it and `node_modules`.
+    ///
+    /// The directories are read from `node_modules` downwards and the first `package.json`
+    /// found is returned. That is nearly always the one of the package directory
+    /// `node_modules/package`, so the directories below it are not read.
+    fn package_json_closest_to_node_modules(
+        &self,
+        dir: &CachedPath,
+        ctx: &mut Ctx,
+    ) -> Result<Option<Arc<PackageJson>>, ResolveError> {
+        if dir.is_node_modules() {
+            return Ok(None);
+        }
+        if let Some(parent) = dir.parent(&self.cache) {
+            // Skip /node_modules/@scope/package.json
+            if parent.is_node_modules()
+                && dir
+                    .path()
+                    .file_name()
+                    .is_some_and(|name| name.as_encoded_bytes().starts_with(b"@"))
+            {
+                return Ok(None);
+            }
+            if let Some(package_json) = self.package_json_closest_to_node_modules(&parent, ctx)? {
+                return Ok(Some(package_json));
+            }
+        }
+        self.cache.get_package_json(dir, &self.options, ctx)
     }
 
     /// [`Cache::is_file`] using this resolver's [`ResolveOptions::symlinks`] policy.
