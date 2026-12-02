@@ -1,0 +1,16 @@
+{
+  "description": "Projects that reference each other still own their files.",
+  "checks": [
+    {
+      "importer": "src/a/main.ts",
+      "specifier": "@owner"
+    },
+    {
+      "importer": "src/b/main.ts",
+      "specifier": "@owner",
+      "todo": {
+        "auto": "references of a referenced project are not followed"
+      }
+    }
+  ]
+}

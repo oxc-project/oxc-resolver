@@ -1,0 +1,9 @@
+{
+  "description": "A file inside node_modules is in no configured project.",
+  "checks": [
+    {
+      "importer": "node_modules/dep/index.d.ts",
+      "specifier": "@/a"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "composite": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "types": [],
+    "paths": {
+      "@owner": [
+        "./owner/b.ts"
+      ]
+    }
+  },
+  "include": [
+    "src/b",
+    "owner/b.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.a.json"
+    }
+  ]
+}

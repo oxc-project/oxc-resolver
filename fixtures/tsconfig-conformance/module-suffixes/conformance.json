@@ -1,0 +1,12 @@
+{
+  "description": "`moduleSuffixes` are tried in order before the bare file name (#1393).",
+  "checks": [
+    {
+      "importer": "src/main.ts",
+      "specifier": "./util",
+      "todo": {
+        "auto": "#1393: moduleSuffixes is not applied"
+      }
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "description": "Among the references, a project that contains the file directly wins over one that also references a project containing it.",
+  "checks": [
+    {
+      "importer": "src/main.ts",
+      "specifier": "@owner",
+      "todo": {
+        "auto": "the first reference containing the file wins even when one of its own references contains it too"
+      }
+    }
+  ]
+}

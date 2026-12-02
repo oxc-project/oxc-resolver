@@ -1,0 +1,13 @@
+{
+  "description": "A file the nearest config does not include belongs to a config further up that does.",
+  "checks": [
+    {
+      "importer": "app/src/index.ts",
+      "specifier": "@owner"
+    },
+    {
+      "importer": "app/scripts/tool.ts",
+      "specifier": "@owner"
+    }
+  ]
+}

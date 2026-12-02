@@ -1,0 +1,12 @@
+{
+  "description": "`customConditions` are added to the conditions used for package `exports` (#1341).",
+  "checks": [
+    {
+      "importer": "src/main.ts",
+      "specifier": "dep",
+      "todo": {
+        "auto": "#1341: customConditions is not applied"
+      }
+    }
+  ]
+}

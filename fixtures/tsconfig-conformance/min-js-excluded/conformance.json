@@ -1,0 +1,15 @@
+{
+  "description": "Wildcard includes skip `.min.js` files even with `allowJs`.",
+  "checks": [
+    {
+      "importer": "src/lib.min.js",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    }
+  ]
+}

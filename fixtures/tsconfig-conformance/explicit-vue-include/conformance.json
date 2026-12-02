@@ -1,0 +1,15 @@
+{
+  "description": "TypeScript has no project for a `.vue` file, whatever `include` says.",
+  "checks": [
+    {
+      "importer": "src/App.vue",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "an include pattern naming a non-TypeScript extension owns those files (#1213)"
+        }
+      }
+    }
+  ]
+}

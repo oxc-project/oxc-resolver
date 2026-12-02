@@ -1,0 +1,21 @@
+{
+  "description": "A circular `extends` is reported and the config is still used.",
+  "checks": [
+    {
+      "importer": "src/b.ts",
+      "specifier": "@/a",
+      "program": "tsconfig.json",
+      "todo": {
+        "auto": "#1185: a circular extends fails every resolution"
+      }
+    },
+    {
+      "importer": "src/b.ts",
+      "specifier": "./a",
+      "program": "tsconfig.json",
+      "todo": {
+        "auto": "#1185: a circular extends fails every resolution"
+      }
+    }
+  ]
+}

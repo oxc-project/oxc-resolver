@@ -1,0 +1,12 @@
+{
+  "description": "A config that cannot be loaded, above the nearest one, does not break resolution below it.",
+  "checks": [
+    {
+      "importer": "app/src/page.astro",
+      "specifier": "./dep",
+      "todo": {
+        "auto": "#1185: a config above the nearest one that fails to load fails the resolution"
+      }
+    }
+  ]
+}

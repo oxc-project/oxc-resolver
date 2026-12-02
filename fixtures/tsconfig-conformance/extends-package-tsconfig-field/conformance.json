@@ -1,0 +1,12 @@
+{
+  "description": "`extends: \"pkg\"` reads the `tsconfig` field of the package's package.json.",
+  "checks": [
+    {
+      "importer": "src/b.ts",
+      "specifier": "@/a",
+      "todo": {
+        "auto": "package.json#tsconfig is not read, so the config fails to load"
+      }
+    }
+  ]
+}

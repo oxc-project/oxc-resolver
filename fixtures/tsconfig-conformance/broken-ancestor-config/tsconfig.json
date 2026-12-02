@@ -1,0 +1,3 @@
+{
+  "extends": "not-installed/tsconfig.json"
+}

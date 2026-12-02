@@ -1,0 +1,12 @@
+{
+  "description": "A project reached through a reference of a reference owns its files.",
+  "checks": [
+    {
+      "importer": "src/main.ts",
+      "specifier": "@owner",
+      "todo": {
+        "auto": "references of a referenced project are not followed"
+      }
+    }
+  ]
+}

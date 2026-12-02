@@ -1,0 +1,15 @@
+{
+  "description": "The default include `**/*` does not descend into directories starting with a dot.",
+  "checks": [
+    {
+      "importer": ".storybook/main.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    }
+  ]
+}

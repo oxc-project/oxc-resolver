@@ -1,0 +1,12 @@
+{
+  "description": "A file outside `include` that an included file imports is part of the program, so its tsconfig applies.",
+  "checks": [
+    {
+      "importer": "scripts/tool.ts",
+      "specifier": "@/x",
+      "todo": {
+        "auto": "#1345: a file TypeScript reaches by import gets no tsconfig"
+      }
+    }
+  ]
+}

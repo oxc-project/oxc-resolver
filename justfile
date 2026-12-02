@@ -65,6 +65,11 @@ test:
   node --run test
   cd fixtures/pnp; yarn test
 
+# Compare tsconfig handling with TypeScript (see napi/tests/tsconfig-conformance.test.mjs)
+conformance:
+  vp run build:debug
+  node --run test -- tsconfig-conformance --silent=false
+
 # Lint the whole project
 lint:
   cargo clippy --all-features --all-targets -- --deny warnings
