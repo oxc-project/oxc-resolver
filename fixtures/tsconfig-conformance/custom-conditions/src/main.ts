@@ -1,1 +1,2 @@
 import "dep";
+import "#internal";

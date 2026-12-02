@@ -355,6 +355,8 @@ export interface TsconfigCompilerOptions {
   declarationDir?: string
   resolveJsonModule?: boolean
   checkJs?: boolean
+  customConditions?: Array<string>
+  moduleSuffixes?: Array<string>
 }
 
 /**

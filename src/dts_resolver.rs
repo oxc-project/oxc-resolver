@@ -17,7 +17,7 @@ use std::{borrow::Cow, ops::ControlFlow, path::Path};
 
 use crate::{
     CachedPath, ImportsExportsEntry, ImportsExportsKind, ImportsExportsMap, PackageJson,
-    ResolveError, ResolverImpl, TypesVersions,
+    ResolveError, ResolverImpl, TsConfig, TsconfigDiscovery, TypesVersions,
     context::ResolveContext as Ctx,
     package_json::ExportsKeys,
     path::{PathUtil, is_path_relative},
@@ -91,7 +91,10 @@ impl ResolverImpl {
     ///
     /// The resolver uses the existing `ResolveOptions` for:
     /// - `condition_names` (used for `exports` and `imports` resolution; `"types"` is always added)
-    /// - `tsconfig` (for `paths` mapping)
+    /// - `tsconfig` (for `paths` mapping, `customConditions` and `moduleSuffixes`). A tsconfig
+    ///   that is configured applies to every file. With [TsconfigDiscovery::Auto] or
+    ///   [TsconfigDiscovery::AutoStrict] it is the tsconfig of `containing_file`, and one
+    ///   that does not load is left out.
     /// - `symlinks` (for realpath resolution)
     ///
     /// # Errors
@@ -119,7 +122,21 @@ impl ResolverImpl {
         containing_file: &Path,
         specifier: &str,
     ) -> Result<Resolution, ResolveError> {
-        let mut ctx = Ctx::default();
+        // The tsconfig that is configured, for every file as it has always been here, or else
+        // the one that is discovered for the containing file.
+        let tsconfig = match &self.options.tsconfig {
+            None => None,
+            Some(TsconfigDiscovery::Manual(_)) => self.manual_tsconfig().ok().flatten(),
+            Some(_) => self.find_tsconfig(containing_file).ok().flatten(),
+        };
+        let mut ctx = Ctx {
+            tsconfig_module_options: tsconfig
+                .as_deref()
+                .and_then(TsConfig::module_options)
+                .cloned(),
+            dts_tsconfig: tsconfig,
+            ..Ctx::default()
+        };
 
         let containing_dir = containing_file.parent().unwrap_or(containing_file);
         let cached_dir = self.cache.value(containing_dir);
@@ -405,8 +422,20 @@ impl ResolverImpl {
     }
 
     fn dts_try_file(&self, base: &CachedPath, ext: &str, ctx: &mut Ctx) -> Option<CachedPath> {
-        let candidate = base.add_extension(ext, &self.cache);
-        if self.is_file(&candidate, ctx) { Some(candidate) } else { None }
+        self.dts_load_file(&base.add_extension(ext, &self.cache), ctx)
+    }
+
+    /// The file `candidate`, or with the `moduleSuffixes` of the tsconfig the file that has
+    /// one of them in its name.
+    ///
+    /// TS: `tryFile`
+    fn dts_load_file(&self, candidate: &CachedPath, ctx: &mut Ctx) -> Option<CachedPath> {
+        if let Some(options) = ctx.module_suffixes() {
+            return self
+                .module_suffix_candidates(candidate, &options.module_suffixes)
+                .find(|candidate| self.is_file(candidate, ctx));
+        }
+        self.is_file(candidate, ctx).then(|| candidate.clone())
     }
 
     /// Package entry for directory resolution: `typings`/`types`, falling back to `main`.
@@ -739,7 +768,7 @@ impl ResolverImpl {
         }
         if let Some(map) = target.as_map() {
             for (condition, target) in map.iter() {
-                if self.dts_condition_matches(condition) {
+                if self.dts_condition_matches(condition, ctx) {
                     let result = self.dts_load_module_from_target(
                         extensions, scope_dir, is_imports, &target, subpath, is_pattern, ctx,
                     )?;
@@ -786,7 +815,7 @@ impl ResolverImpl {
         if (extensions.contains(Extensions::TYPESCRIPT) && is_typescript)
             || (extensions.contains(Extensions::DECLARATION) && is_declaration)
         {
-            return self.is_file(candidate, ctx).then(|| candidate.clone());
+            return self.dts_load_file(candidate, ctx);
         }
         self.dts_resolve_as_file_no_implicit_extensions(extensions, candidate, ctx)
     }
@@ -819,13 +848,15 @@ impl ResolverImpl {
     }
 
     /// Whether the condition `key` in `exports` / `imports` matches.
-    /// Like TypeScript, `types` is always a condition.
+    /// Like TypeScript, `types` is always a condition, and the `customConditions` of the
+    /// tsconfig are conditions too.
     ///
     /// TS: `conditionMatches`
-    fn dts_condition_matches(&self, key: &str) -> bool {
+    fn dts_condition_matches(&self, key: &str, ctx: &Ctx) -> bool {
         key == "default"
             || key == "types"
             || self.options.condition_names.iter().any(|condition| condition == key)
+            || ctx.is_custom_condition(key)
             || self.is_versioned_types_key(key)
     }
 
@@ -935,10 +966,11 @@ impl ResolverImpl {
     // -------- tsconfig paths --------
 
     fn dts_resolve_tsconfig_paths(&self, specifier: &str, ctx: &mut Ctx) -> ResolveResult {
-        // Reuse the existing tsconfig resolution
-        let tsconfig = self.manual_tsconfig()?;
-
-        let Some(tsconfig) = tsconfig.as_deref() else {
+        let Some(tsconfig) = ctx.dts_tsconfig.clone() else {
+            // A configured tsconfig that does not load is an error here, where it is needed.
+            // One that is discovered is not: before tsconfigs were discovered for
+            // `resolve_dts`, a tsconfig that does not load did not get in its way.
+            self.manual_tsconfig()?;
             return Ok(None);
         };
 

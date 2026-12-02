@@ -1,6 +1,12 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use crate::error::ResolveError;
+use crate::{
+    error::ResolveError,
+    tsconfig::{TsConfig, TsconfigModuleOptions},
+};
 
 #[derive(Debug, Default, Clone)]
 pub struct ResolveContext {
@@ -28,6 +34,15 @@ pub struct ResolveContext {
 
     /// Matching an "imports" key that can end with the query or fragment of the request.
     pub imports_postfix: bool,
+
+    /// `customConditions` and `moduleSuffixes` of the tsconfig the resolve started with.
+    ///
+    /// They are kept here and not read off the tsconfig that is passed along, because they
+    /// also go for the parts of a resolve that are not given a tsconfig.
+    pub tsconfig_module_options: Option<Arc<TsconfigModuleOptions>>,
+
+    /// The tsconfig `resolve_dts` takes `paths` and `baseUrl` from.
+    pub dts_tsconfig: Option<Arc<TsConfig>>,
 }
 
 impl ResolveContext {
@@ -59,6 +74,21 @@ impl ResolveContext {
         if let Some(deps) = &mut self.missing_dependencies {
             deps.push(dep.to_path_buf());
         }
+    }
+
+    /// Whether `key` is one of the `customConditions` of the tsconfig.
+    pub fn is_custom_condition(&self, key: &str) -> bool {
+        self.tsconfig_module_options
+            .as_ref()
+            .is_some_and(|options| options.custom_conditions.iter().any(|c| c == key))
+    }
+
+    /// The tsconfig options, when it has `moduleSuffixes`.
+    pub fn module_suffixes(&self) -> Option<Arc<TsconfigModuleOptions>> {
+        self.tsconfig_module_options
+            .as_ref()
+            .filter(|options| !options.module_suffixes.is_empty())
+            .cloned()
     }
 
     pub fn with_resolving_alias(&mut self, alias: String) {

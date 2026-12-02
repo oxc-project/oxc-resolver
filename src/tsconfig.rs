@@ -133,6 +133,8 @@ struct CompilerOptionsNulls {
     declaration_dir: IsNull,
     resolve_json_module: IsNull,
     check_js: IsNull,
+    custom_conditions: IsNull,
+    module_suffixes: IsNull,
 }
 
 /// The built `compilerOptions.paths` of every tsconfig, shared between the tsconfigs that
@@ -204,6 +206,16 @@ impl BuiltPathsCache {
             }
         }
     }
+}
+
+/// What a tsconfig changes in module resolution apart from `paths` and `baseUrl`. A resolve
+/// carries it along, to where a package is looked up and a file is checked.
+#[derive(Debug, Default)]
+pub struct TsconfigModuleOptions {
+    /// [CompilerOptions::custom_conditions]
+    pub custom_conditions: Vec<String>,
+    /// [CompilerOptions::module_suffixes]
+    pub module_suffixes: Vec<String>,
 }
 
 /// Project Reference
@@ -306,6 +318,10 @@ pub struct TsConfig {
     /// `files`, `include` and `exclude` no longer change.
     #[serde(skip)]
     file_matcher: OnceLock<FileMatcher>,
+
+    /// `customConditions` and `moduleSuffixes`, when the built tsconfig has either.
+    #[serde(skip)]
+    module_options: Option<Arc<TsconfigModuleOptions>>,
 
     /// The keys this tsconfig sets to `null` itself.
     #[serde(skip)]
@@ -487,6 +503,11 @@ impl TsConfig {
 
     /// Sets the tsconfigs this tsconfig references: those that were loaded, and the files of
     /// those left out because they lead back to a tsconfig this one was reached from.
+    /// `customConditions` and `moduleSuffixes`, when this tsconfig has either.
+    pub(crate) fn module_options(&self) -> Option<&Arc<TsconfigModuleOptions>> {
+        self.module_options.as_ref()
+    }
+
     pub(crate) fn set_references(&mut self, resolved: Vec<Arc<Self>>, cut: Vec<PathBuf>) {
         self.in_reference_cycle =
             !cut.is_empty() || resolved.iter().any(|tsconfig| tsconfig.in_reference_cycle);
@@ -640,6 +661,8 @@ impl TsConfig {
         }
         inherit!(resolve_json_module);
         inherit!(check_js);
+        inherit!(custom_conditions);
+        inherit!(module_suffixes);
     }
 
     /// "Build" the root tsconfig, resolve:
@@ -694,6 +717,17 @@ impl TsConfig {
         {
             *declaration_dir = path;
         }
+
+        let custom_conditions = self.compiler_options.custom_conditions.as_deref();
+        let module_suffixes = self.compiler_options.module_suffixes.as_deref();
+        let has_module_options = custom_conditions.is_some_and(|conditions| !conditions.is_empty())
+            || module_suffixes.is_some_and(|suffixes| !suffixes.is_empty());
+        self.module_options = has_module_options.then(|| {
+            Arc::new(TsconfigModuleOptions {
+                custom_conditions: custom_conditions.unwrap_or_default().to_vec(),
+                module_suffixes: module_suffixes.unwrap_or_default().to_vec(),
+            })
+        });
 
         // Build `tsconfig.compilerOptions.paths`, or reuse the build of another tsconfig that
         // inherits the same `paths`.
@@ -922,6 +956,23 @@ pub struct CompilerOptions {
 
     /// <https://www.typescriptlang.org/tsconfig/#checkJs>
     pub check_js: Option<bool>,
+
+    /// Conditions that match in the `exports` and `imports` of a `package.json`, on top of
+    /// [ResolveOptions::condition_names](crate::ResolveOptions::condition_names).
+    ///
+    /// <https://www.typescriptlang.org/tsconfig/#customConditions>
+    pub custom_conditions: Option<Vec<String>>,
+
+    /// Suffixes to look for at the end of a file name, before its extension: with
+    /// `[".ios", ""]`, `./util` is `./util.ios.ts` when that file exists and `./util.ts`
+    /// otherwise. Without `""` in the list, `./util.ts` is not looked for.
+    ///
+    /// This goes for the files TypeScript resolves: the ones with a `.ts`, `.tsx`, `.d.ts`,
+    /// `.js`, `.jsx`, `.json`, `.mts`, `.cts`, `.mjs` or `.cjs` extension. Any other file is
+    /// looked for by its own name only.
+    ///
+    /// <https://www.typescriptlang.org/tsconfig/#moduleSuffixes>
+    pub module_suffixes: Option<Vec<String>>,
 }
 
 /// Value for the "extends" field.
