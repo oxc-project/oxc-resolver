@@ -3,17 +3,11 @@
   "checks": [
     {
       "importer": "a.ts",
-      "specifier": "./b",
-      "todo": {
-        "auto": "#1185: a missing extends target fails every resolution"
-      }
+      "specifier": "./b"
     },
     {
       "importer": "a.ts",
-      "specifier": "@app/x",
-      "todo": {
-        "auto": "#1185: a missing extends target fails every resolution"
-      }
+      "specifier": "@app/x"
     }
   ]
 }

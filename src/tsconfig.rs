@@ -15,7 +15,7 @@ use rustc_hash::FxHasher;
 use serde::{Deserialize, Deserializer};
 
 use crate::{
-    TsconfigReferences,
+    ResolveError, TsconfigReferences,
     path::{PathUtil, is_path_relative},
     replace_bom_with_whitespace,
 };
@@ -53,6 +53,22 @@ fn deserialize_paths<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Arc<CompilerOptionsPathsMap>>, D::Error> {
     Ok(Option::<CompilerOptionsPathsMap>::deserialize(deserializer)?.map(Arc::new))
+}
+
+/// Where a tsconfig that was just loaded may be cached. A circular `extends` limits it,
+/// because it is cut short at the tsconfig it leads back to, which is a different one for
+/// every tsconfig a load starts from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TsconfigCacheable {
+    /// Everywhere: no circular `extends` was cut short while it was loaded.
+    Yes,
+    /// Only as the tsconfig a load starts from. A circular `extends` led back to this
+    /// tsconfig, so it has what it always gets when a load starts from it. That is not what a
+    /// tsconfig of the cycle inherits from it: for that one, the cycle is cut short elsewhere.
+    AsRoot,
+    /// Nowhere: it was loaded inside a circular `extends` that was cut short, so what it
+    /// inherited depends on where the load started.
+    No,
 }
 
 /// The built `compilerOptions.paths` of every tsconfig, shared between the tsconfigs that
@@ -134,6 +150,20 @@ pub struct ProjectReference {
     pub path: PathBuf,
 }
 
+/// A problem found while loading a tsconfig that did not stop the tsconfig from being used.
+///
+/// TypeScript reports an `extends` or `references` target it cannot load as an error and
+/// carries on with the options that did load. So does [TsConfig]; the errors end up in
+/// [TsConfig::diagnostics].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TsconfigDiagnostic {
+    /// The tsconfig the problem was found in.
+    pub path: PathBuf,
+    /// What went wrong.
+    pub error: ResolveError,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TsConfig {
@@ -169,11 +199,20 @@ pub struct TsConfig {
     #[serde(default)]
     pub references: Vec<ProjectReference>,
 
-    /// Resolved project references.
+    /// Resolved project references, in the order of [TsConfig::references].
     ///
-    /// Corresponds to each item in [TsConfig::references].
+    /// A reference that could not be loaded is left out and reported in
+    /// [TsConfig::diagnostics].
     #[serde(skip)]
     pub references_resolved: Vec<Arc<Self>>,
+
+    /// See [TsConfig::extended_paths].
+    #[serde(skip)]
+    extended_paths: Vec<PathBuf>,
+
+    /// See [TsConfig::diagnostics].
+    #[serde(skip)]
+    diagnostics: Vec<TsconfigDiagnostic>,
 }
 
 impl TsConfig {
@@ -290,6 +329,56 @@ impl TsConfig {
     pub fn directory(&self) -> &Path {
         debug_assert!(self.path.file_name().is_some());
         self.path.parent().unwrap()
+    }
+
+    /// The tsconfig files this tsconfig inherits from through `extends`, transitively and
+    /// without duplicates.
+    ///
+    /// Every file that was found is listed, including one that could not be read or parsed;
+    /// [TsConfig::diagnostics] says which. A watcher needs all of them to know when this
+    /// tsconfig changes.
+    #[must_use]
+    pub fn extended_paths(&self) -> &[PathBuf] {
+        &self.extended_paths
+    }
+
+    /// The problems found while loading this tsconfig that did not stop it from being used,
+    /// including those of the tsconfigs it extends.
+    ///
+    /// An `extends` or `references` target that is missing, unreadable, unparsable or circular
+    /// is skipped and reported here, the way TypeScript reports it and still uses the rest.
+    #[must_use]
+    pub fn diagnostics(&self) -> &[TsconfigDiagnostic] {
+        &self.diagnostics
+    }
+
+    /// Records a problem with this tsconfig that does not stop it from being used.
+    pub(crate) fn add_diagnostic(&mut self, error: ResolveError) {
+        let diagnostic = TsconfigDiagnostic { path: self.path.clone(), error };
+        if !self.diagnostics.contains(&diagnostic) {
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
+    /// Records that this tsconfig extends the tsconfig file at `path`.
+    pub(crate) fn add_extended_path(&mut self, path: &Path) {
+        if !self.extended_paths.iter().any(|extended| extended == path) {
+            self.extended_paths.push(path.to_path_buf());
+        }
+    }
+
+    /// Records the tsconfig `base` that this tsconfig extends: the files it stands for and the
+    /// problems found in them.
+    pub(crate) fn add_extended_tsconfig(&mut self, base: &Self) {
+        self.add_extended_path(base.path());
+        for path in &base.extended_paths {
+            self.add_extended_path(path);
+        }
+        for diagnostic in &base.diagnostics {
+            if !self.diagnostics.contains(diagnostic) {
+                self.diagnostics.push(diagnostic.clone());
+            }
+        }
     }
 
     /// Returns any paths to tsconfigs that should be extended by this tsconfig.

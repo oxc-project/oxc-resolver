@@ -1,0 +1,19 @@
+{
+  "description": "A config that is not valid JSON, above a nearer config that does not own the file, does not break resolution.",
+  "checks": [
+    {
+      "importer": "app/scripts/tool.ts",
+      "specifier": "./helper"
+    },
+    {
+      "importer": "app/scripts/tool.ts",
+      "specifier": "@/x",
+      "deviation": {
+        "auto": {
+          "resolved": null,
+          "reason": "a config that is not valid JSON is not used; TypeScript uses what it can parse of it"
+        }
+      }
+    }
+  ]
+}

@@ -7,23 +7,58 @@ use crate::{
     CachedPath, Ctx, ResolveError, ResolveOptions, ResolveResult, ResolverImpl, Specifier,
     SpecifierError, TsConfig, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
     path::{PathUtil, is_path_relative},
+    tsconfig::TsconfigCacheable,
 };
 
 #[derive(Default)]
 pub struct TsconfigResolveContext {
+    /// The tsconfigs whose `extends` are being loaded, outermost first.
     extended_configs: Vec<PathBuf>,
+    /// Index in `extended_configs` of the outermost tsconfig that a circular `extends` led
+    /// back to.
+    ///
+    /// The tsconfigs after it were loaded with the cycle cut short. What they inherited
+    /// depends on which tsconfig the load started from, so they must not be cached. The
+    /// tsconfig itself must not be cached as one to extend, see [TsconfigCacheable::AsRoot].
+    cycle_start: Option<usize>,
 }
 
 impl TsconfigResolveContext {
-    pub fn with_extended_file<R, T: FnOnce(&mut Self) -> R>(&mut self, path: PathBuf, cb: T) -> R {
+    /// Runs `cb` with `path` on the stack of tsconfigs being extended.
+    ///
+    /// Returns the result of `cb` and where the tsconfig at `path` may be cached, which
+    /// depends on the circular `extends` that was met.
+    pub fn with_extended_file<R, T: FnOnce(&mut Self) -> R>(
+        &mut self,
+        path: PathBuf,
+        cb: T,
+    ) -> (R, TsconfigCacheable) {
+        let depth = self.extended_configs.len();
         self.extended_configs.push(path);
         let result = cb(self);
         self.extended_configs.pop();
-        result
+        let cacheable = match self.cycle_start {
+            None => TsconfigCacheable::Yes,
+            Some(start) if start < depth => TsconfigCacheable::No,
+            // The cycle led back to this tsconfig, which therefore saw all of it. A tsconfig
+            // of the cycle that extends this one does not inherit what it has now, though.
+            Some(_) => {
+                self.cycle_start = None;
+                TsconfigCacheable::AsRoot
+            }
+        };
+        (result, cacheable)
     }
 
     pub fn is_already_extended(&self, path: &Path) -> bool {
         self.extended_configs.iter().any(|config| config == path)
+    }
+
+    /// Records that `path`, which is being extended, was reached again through `extends`.
+    pub fn mark_cycle(&mut self, path: &Path) {
+        if let Some(start) = self.extended_configs.iter().position(|config| config == path) {
+            self.cycle_start = Some(self.cycle_start.map_or(start, |current| current.min(start)));
+        }
     }
 
     pub fn get_extended_configs_with(&self, path: PathBuf) -> Vec<PathBuf> {
@@ -46,9 +81,13 @@ impl ResolverImpl {
     ///    2.1. Search through project references until a referenced `tsconfig` includes this file.
     ///    2.2. If none of the references include this path, return the `tsconfig.json` found in step 1.
     ///
+    /// A tsconfig that cannot be read is skipped. So is one that cannot be parsed when a
+    /// tsconfig nearer to `path` was found. What a tsconfig `extends` or references and cannot
+    /// be loaded is reported in [TsConfig::diagnostics].
+    ///
     /// # Errors
     ///
-    /// * Returns an error if the tsconfig is invalid, including any extended or referenced tsconfigs.
+    /// * [ResolveError::TsconfigLoadFailed] if the nearest tsconfig cannot be parsed.
     pub fn find_tsconfig<P: AsRef<Path>>(
         &self,
         path: P,
@@ -110,8 +149,10 @@ impl ResolverImpl {
     ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
         let mut ctx = Ctx::default();
         let mut cache_value = Some(cached_path.clone());
+        // Whether a tsconfig nearer to the file than the current directory has been loaded.
+        let mut found_nearer = false;
         while let Some(cv) = cache_value {
-            if let Some(tsconfig) = cv.tsconfig.get_or_try_init(|| {
+            let tsconfig = cv.tsconfig.get_or_try_init(|| {
                 let tsconfig_path = cv.path.join("tsconfig.json");
                 let tsconfig_path = self.cache.value(&tsconfig_path);
                 if self.is_file(&tsconfig_path, &mut ctx) {
@@ -129,13 +170,22 @@ impl ResolverImpl {
                 } else {
                     Ok(None)
                 }
-            })? {
-                // Return the nearest tsconfig that owns the file (directly via
-                // `files`/`include`/`exclude`, or via a matching reference);
-                // otherwise keep walking up to an ancestor that does.
-                if tsconfig.claims_ownership_of(cached_path.path()) {
-                    return Ok(Some(Arc::clone(tsconfig)));
+            });
+            match tsconfig {
+                Ok(Some(tsconfig)) => {
+                    // Return the nearest tsconfig that owns the file (directly via
+                    // `files`/`include`/`exclude`, or via a matching reference);
+                    // otherwise keep walking up to an ancestor that does.
+                    if tsconfig.claims_ownership_of(cached_path.path()) {
+                        return Ok(Some(Arc::clone(tsconfig)));
+                    }
+                    found_nearer = true;
                 }
+                Ok(None) => {}
+                // The file has a usable tsconfig nearer to it. One further up that cannot be
+                // loaded (in a home directory, say) is not this file's problem.
+                Err(_) if found_nearer => {}
+                Err(error) => return Err(error),
             }
             cache_value = cv.parent(&self.cache);
         }
@@ -183,9 +233,14 @@ impl ResolverImpl {
     /// * Path to a file without `.json` extension, `.json` will be appended to filename.
     /// * Path to a directory, where the filename is defaulted to `tsconfig.json`
     ///
+    /// Like TypeScript, a tsconfig still loads when something it `extends` or references is
+    /// missing, unreadable, unparsable or circular. Such a target is skipped and reported in
+    /// [TsConfig::diagnostics].
+    ///
     /// # Errors
     ///
-    /// * See [ResolveError]
+    /// * [ResolveError::TsconfigNotFound] if there is no tsconfig at `path`.
+    /// * [ResolveError::TsconfigLoadFailed] if it cannot be read or parsed.
     pub fn resolve_tsconfig<P: AsRef<Path>>(&self, path: P) -> Result<Arc<TsConfig>, ResolveError> {
         let path = path.as_ref();
         let references = match &self.options.tsconfig {
@@ -208,88 +263,100 @@ impl ResolverImpl {
             tracing::trace!(tsconfig = ?tsconfig, "load_tsconfig");
 
             if ctx.is_already_extended(tsconfig.path()) {
-                return Err(ResolveError::TsconfigCircularExtend(
-                    ctx.get_extended_configs_with(tsconfig.path().to_path_buf()).into(),
-                ));
+                let cycle = ctx.get_extended_configs_with(tsconfig.path().to_path_buf());
+                ctx.mark_cycle(tsconfig.path());
+                return Err(ResolveError::TsconfigCircularExtend(cycle.into()));
             }
 
-            // Extend tsconfig.
-            //
-            // Per TypeScript spec, when the `extends` field is an array later
-            // configurations take precedence over earlier ones. Since
-            // `extend_tsconfig` only fills `None` fields, we iterate in reverse
-            // so that the last base sets fields first and earlier bases can no
-            // longer override them — net effect: later wins.
-            let extended_tsconfig_paths = tsconfig
-                .extends()
-                .map(|specifier| self.get_extended_tsconfig_path(&directory, tsconfig, specifier))
-                .collect::<Result<Vec<_>, _>>()?;
-            if !extended_tsconfig_paths.is_empty() {
-                ctx.with_extended_file(tsconfig.path().to_owned(), |ctx| {
-                    for extended_tsconfig_path in extended_tsconfig_paths.into_iter().rev() {
-                        let extended_tsconfig = self.load_tsconfig(
-                            /* root */ false,
-                            &extended_tsconfig_path,
-                            TsconfigReferences::Disabled,
-                            ctx,
-                        )?;
-                        tsconfig.extend_tsconfig(&extended_tsconfig);
-                    }
-                    Result::Ok::<(), ResolveError>(())
-                })?;
-            }
+            let cacheable = self.extend_tsconfig(&directory, tsconfig, ctx);
 
             if tsconfig.load_references(references) {
                 let path = tsconfig.path().to_path_buf();
-                let directory = tsconfig.directory().to_path_buf();
-                for reference in &tsconfig.references {
-                    let reference_tsconfig_path = directory.normalize_with(&reference.path);
-                    let referenced_tsconfig = self.cache.get_tsconfig(
+                let reference_paths = tsconfig
+                    .references
+                    .iter()
+                    .map(|reference| tsconfig.directory().normalize_with(&reference.path))
+                    .collect::<Vec<_>>();
+                for reference_path in reference_paths {
+                    let loaded = self.cache.get_tsconfig(
                         /* root */ true,
-                        &reference_tsconfig_path,
-                        |reference_tsconfig| {
-                            if reference_tsconfig.path() == path {
+                        &reference_path,
+                        |reference| {
+                            if reference.path() == path {
                                 return Err(ResolveError::TsconfigSelfReference(
-                                    reference_tsconfig.path().to_path_buf(),
+                                    reference.path().to_path_buf(),
                                 ));
                             }
-                            self.extend_tsconfig(
-                                &self.cache.value(reference_tsconfig.directory()),
-                                reference_tsconfig,
-                                ctx,
-                            )?;
-                            Ok(())
+                            let directory = self.cache.value(reference.directory());
+                            Ok(self.extend_tsconfig(&directory, reference, ctx))
                         },
-                    )?;
-                    tsconfig.references_resolved.push(referenced_tsconfig);
+                    );
+                    // Like TypeScript, report a reference that cannot be loaded and carry on.
+                    match loaded {
+                        Ok(reference) => tsconfig.references_resolved.push(reference),
+                        Err(error) => tsconfig.add_diagnostic(error),
+                    }
                 }
             }
-            Ok(())
+            Ok(cacheable)
         })
     }
 
+    /// Loads the tsconfigs that `tsconfig` extends and merges them into it.
+    ///
+    /// Like TypeScript, a target that is missing, unreadable, unparsable or circular is
+    /// reported (see [TsConfig::diagnostics]) and skipped, so the options that did load still
+    /// apply.
+    ///
+    /// Returns where the result may be cached, see [TsconfigResolveContext::cycle_start].
     fn extend_tsconfig(
         &self,
         directory: &CachedPath,
         tsconfig: &mut TsConfig,
         ctx: &mut TsconfigResolveContext,
-    ) -> Result<(), ResolveError> {
-        let extended_tsconfig_paths = tsconfig
-            .extends()
-            .map(|specifier| self.get_extended_tsconfig_path(directory, tsconfig, specifier))
-            .collect::<Result<Vec<_>, _>>()?;
-        // Iterate in reverse so that later `extends` entries take precedence —
-        // see comment in `load_tsconfig`.
-        for extended_tsconfig_path in extended_tsconfig_paths.into_iter().rev() {
-            let extended_tsconfig = self.load_tsconfig(
-                /* root */ false,
-                &extended_tsconfig_path,
-                TsconfigReferences::Disabled,
-                ctx,
-            )?;
-            tsconfig.extend_tsconfig(&extended_tsconfig);
+    ) -> TsconfigCacheable {
+        let specifiers = tsconfig.extends().map(ToString::to_string).collect::<Vec<_>>();
+        if specifiers.is_empty() {
+            return TsconfigCacheable::Yes;
         }
-        Ok(())
+        let (loaded, cacheable) = ctx.with_extended_file(tsconfig.path().to_owned(), |ctx| {
+            specifiers
+                .iter()
+                .map(|specifier| {
+                    let path = self.get_extended_tsconfig_path(directory, tsconfig, specifier)?;
+                    self.load_tsconfig(
+                        /* root */ false,
+                        &path,
+                        TsconfigReferences::Disabled,
+                        ctx,
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        let mut bases = Vec::with_capacity(loaded.len());
+        for base in loaded {
+            match base {
+                Ok(base) => {
+                    tsconfig.add_extended_tsconfig(&base);
+                    bases.push(base);
+                }
+                Err(error) => {
+                    // The file exists, so `tsconfig` changes when it does.
+                    if let ResolveError::TsconfigLoadFailed { path, .. } = &error {
+                        tsconfig.add_extended_path(path);
+                    }
+                    tsconfig.add_diagnostic(error);
+                }
+            }
+        }
+        // Per TypeScript spec, when the `extends` field is an array later configurations take
+        // precedence over earlier ones. Since `TsConfig::extend_tsconfig` only fills `None`
+        // fields, iterate in reverse so that the last base sets fields first and earlier bases
+        // can no longer override them — net effect: later wins.
+        for base in bases.iter().rev() {
+            tsconfig.extend_tsconfig(base);
+        }
+        cacheable
     }
 
     /// Resolves

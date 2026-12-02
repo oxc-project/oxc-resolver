@@ -3,7 +3,7 @@
 //! Tests the `extend_tsconfig` method which is responsible for inheriting
 //! settings from one tsconfig into another.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::manual_tsconfig;
 use crate::{
@@ -186,8 +186,18 @@ fn test_extend_tsconfig_no_override_existing() {
     assert!(compiler_options.base_url.is_some());
 }
 
-/// When a tsconfig's `extends` target does not exist,
-/// `resolve_tsconfig` should return `TsconfigNotFound`.
+/// The single diagnostic of the tsconfig that `resolve_tsconfig` loads for `dir`, which must
+/// be reported on that tsconfig itself.
+fn only_diagnostic(resolver: &Resolver, dir: &Path) -> ResolveError {
+    let tsconfig = resolver.resolve_tsconfig(dir).unwrap();
+    let diagnostics = tsconfig.diagnostics();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].path, dir.join("tsconfig.json"));
+    diagnostics[0].error.clone()
+}
+
+/// When a tsconfig's `extends` target does not exist, the tsconfig still loads, as it does in
+/// TypeScript, and reports the missing target as a diagnostic.
 #[test]
 fn test_extend_tsconfig_not_found() {
     let f = super::fixture_root().join("tsconfig/cases/extends-not-found");
@@ -197,16 +207,13 @@ fn test_extend_tsconfig_not_found() {
         ..ResolveOptions::default()
     });
 
-    let result = resolver.resolve_tsconfig(&f);
-    assert!(
-        matches!(&result, Err(ResolveError::TsconfigNotFound(_))),
-        "expected TsconfigNotFound for missing extends target, got {result:?}",
-    );
+    assert_eq!(only_diagnostic(&resolver, &f), ResolveError::TsconfigNotFound(f.join("not-found")));
+    assert_eq!(resolver.resolve_tsconfig(&f).unwrap().extended_paths(), [] as [PathBuf; 0]);
 }
 
 /// When a tsconfig's `extends` target exists but is not readable (e.g. permission denied),
-/// `resolve_tsconfig` should return a `TsconfigLoadFailed` wrapping an `IOError`
-/// (not silently skip it).
+/// the tsconfig still loads. The diagnostic is a `TsconfigLoadFailed` wrapping an `IOError`,
+/// and the target is listed in `extended_paths` because the tsconfig depends on it.
 #[test]
 fn test_extend_tsconfig_unreadable_file() {
     let f = super::fixture_root().join("tsconfig/cases/extends-unreadable");
@@ -220,14 +227,20 @@ fn test_extend_tsconfig_unreadable_file() {
         },
     );
 
-    let result = resolver.resolve_tsconfig(&f);
+    let tsconfig = resolver.resolve_tsconfig(&f).unwrap();
+    assert_eq!(tsconfig.compiler_options.target, None);
+    assert_eq!(tsconfig.extended_paths(), [f.join("base.json")]);
+    let diagnostics = tsconfig.diagnostics();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].path, f.join("tsconfig.json"));
     assert!(
         matches!(
-            &result,
-            Err(ResolveError::TsconfigLoadFailed { source, .. })
-                if matches!(source.as_ref(), ResolveError::IOError(_))
+            &diagnostics[0].error,
+            ResolveError::TsconfigLoadFailed { path, source }
+                if *path == f.join("base.json")
+                    && matches!(source.as_ref(), ResolveError::IOError(_))
         ),
-        "expected TsconfigLoadFailed wrapping IOError for unreadable extends target, got {result:?}",
+        "expected TsconfigLoadFailed wrapping IOError for unreadable extends target, got {diagnostics:?}",
     );
 }
 
@@ -264,10 +277,13 @@ fn test_extend_imports() {
     let resolution = resolver.resolve_tsconfig(&f).expect("resolved");
     assert_eq!(resolution.compiler_options.target, Some("ES2015".to_string()));
 
-    let result = resolver.resolve_tsconfig(f.join("tsconfig-missing.json"));
+    // An undefined `#` import is reported, and the tsconfig loads without it.
+    let tsconfig = resolver.resolve_tsconfig(f.join("tsconfig-missing.json")).unwrap();
+    assert_eq!(tsconfig.compiler_options.target, None);
+    let diagnostics = tsconfig.diagnostics();
     assert!(
-        matches!(&result, Err(crate::ResolveError::TsconfigNotFound(_))),
-        "expected TsconfigNotFound for an undefined `#` import, got {result:?}",
+        matches!(diagnostics, [diagnostic] if matches!(diagnostic.error, ResolveError::TsconfigNotFound(_))),
+        "expected TsconfigNotFound for an undefined `#` import, got {diagnostics:?}",
     );
 }
 
@@ -330,6 +346,8 @@ fn test_no_merge_tsconfig() {
 
 // ---------------------------------------------------------------------------
 // Ported from typescript-go: extends error scenarios
+//
+// TypeScript reports these and keeps the tsconfig; so does `resolve_tsconfig`.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -341,10 +359,18 @@ fn extends_circular_two_files() {
         ..ResolveOptions::default()
     });
 
-    let result = resolver.resolve_tsconfig(&f);
-    assert!(
-        matches!(&result, Err(ResolveError::TsconfigCircularExtend(_))),
-        "expected TsconfigCircularExtend, got {result:?}",
+    // The cycle is found, and reported, in the tsconfig that closes it.
+    let tsconfig = resolver.resolve_tsconfig(&f).unwrap();
+    assert_eq!(tsconfig.extended_paths(), [f.join("tsconfig.b.json")]);
+    let diagnostics = tsconfig.diagnostics();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].path, f.join("tsconfig.b.json"));
+    assert_eq!(
+        diagnostics[0].error,
+        ResolveError::TsconfigCircularExtend(
+            vec![f.join("tsconfig.json"), f.join("tsconfig.b.json"), f.join("tsconfig.json")]
+                .into()
+        )
     );
 }
 
@@ -357,10 +383,11 @@ fn extends_self() {
         ..ResolveOptions::default()
     });
 
-    let result = resolver.resolve_tsconfig(&f);
-    assert!(
-        matches!(&result, Err(ResolveError::TsconfigCircularExtend(_))),
-        "expected TsconfigCircularExtend for self-extending tsconfig, got {result:?}",
+    assert_eq!(
+        only_diagnostic(&resolver, &f),
+        ResolveError::TsconfigCircularExtend(
+            vec![f.join("tsconfig.json"), f.join("tsconfig.json")].into()
+        )
     );
 }
 
@@ -373,10 +400,10 @@ fn extends_empty_string() {
         ..ResolveOptions::default()
     });
 
-    let result = resolver.resolve_tsconfig(&f);
+    let diagnostic = only_diagnostic(&resolver, &f);
     assert!(
-        matches!(&result, Err(ResolveError::Specifier(SpecifierError::Empty(_)))),
-        "expected SpecifierError::Empty for empty extends, got {result:?}",
+        matches!(diagnostic, ResolveError::Specifier(SpecifierError::Empty(_))),
+        "expected SpecifierError::Empty for empty extends, got {diagnostic:?}",
     );
 }
 

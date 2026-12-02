@@ -377,6 +377,7 @@ export interface TsconfigOptions {
 }
 
 export interface TsconfigResult {
+  /** The tsconfig file, followed by every file it read through `extends`. */
   tsconfigFilePaths: Array<string>
   tsconfig: Tsconfig
 }

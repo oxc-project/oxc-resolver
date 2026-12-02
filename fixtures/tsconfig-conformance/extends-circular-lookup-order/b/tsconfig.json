@@ -1,0 +1,12 @@
+{
+  "extends": [
+    "../c.json",
+    "../a/tsconfig.json"
+  ],
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "types": []
+  }
+}

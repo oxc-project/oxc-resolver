@@ -10,6 +10,7 @@ fn pathbufs_into_strings(paths: Option<Vec<PathBuf>>) -> Option<Vec<String>> {
 
 #[napi(object, object_from_js = false)]
 pub struct TsconfigResult {
+    /// The tsconfig file, followed by every file it read through `extends`.
     pub tsconfig_file_paths: Vec<String>,
     pub tsconfig: Tsconfig,
 }
@@ -17,7 +18,11 @@ pub struct TsconfigResult {
 impl From<&TsConfig> for TsconfigResult {
     fn from(tsconfig: &TsConfig) -> Self {
         Self {
-            tsconfig_file_paths: vec![tsconfig.path.to_string_lossy().into_owned()],
+            // The tsconfig itself, then every file it read through `extends`.
+            tsconfig_file_paths: std::iter::once(tsconfig.path.as_path())
+                .chain(tsconfig.extended_paths().iter().map(PathBuf::as_path))
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
             tsconfig: tsconfig.into(),
         }
     }

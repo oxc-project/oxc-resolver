@@ -29,7 +29,12 @@ test("asynchronously uses an explicit tsconfig", async () => {
   assert.equal(result.tsconfig.compilerOptions.experimentalDecorators, true);
   assert.equal(result.tsconfig.compilerOptions.target, "ES2022");
   assert.equal(result.tsconfig.compilerOptions.module, "ESNext");
-  assert.deepEqual(result.tsconfigFilePaths, [tsconfigPath]);
+  // The tsconfig, then what it extends, nearest first.
+  assert.deepEqual(result.tsconfigFilePaths, [
+    tsconfigPath,
+    join(fixturesDir, "cases", "extends-chain", "intermediate-tsconfig.json"),
+    join(fixturesDir, "cases", "extends-chain", "base-tsconfig.json"),
+  ]);
 });
 
 test("returns supported compiler options", () => {

@@ -3,10 +3,7 @@
   "checks": [
     {
       "importer": "app/src/page.astro",
-      "specifier": "./dep",
-      "todo": {
-        "auto": "#1185: a config above the nearest one that fails to load fails the resolution"
-      }
+      "specifier": "./dep"
     }
   ]
 }

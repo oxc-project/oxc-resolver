@@ -66,10 +66,14 @@ pub enum ResolveError {
     TsconfigNotFound(PathBuf),
 
     /// Tsconfig's project reference path points to it self
+    ///
+    /// Reported in [crate::TsConfig::diagnostics]; it does not stop the tsconfig from loading.
     #[error("Tsconfig's project reference path points to this tsconfig {0}")]
     TsconfigSelfReference(PathBuf),
 
     /// Occurs when tsconfig extends configs circularly
+    ///
+    /// Reported in [crate::TsConfig::diagnostics]; it does not stop the tsconfig from loading.
     #[error("Tsconfig extends configs circularly: {0}")]
     TsconfigCircularExtend(CircularPathBufs),
 

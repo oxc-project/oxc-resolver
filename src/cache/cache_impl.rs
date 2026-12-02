@@ -19,8 +19,10 @@ use super::{
 };
 use crate::{
     FileMetadata, FileSystem, PackageJson, ResolveError, ResolveOptions, TsConfig,
-    context::ResolveContext as Ctx, package_map::PackageMapCache, path::PathUtil,
-    tsconfig::BuiltPathsCache,
+    context::ResolveContext as Ctx,
+    package_map::PackageMapCache,
+    path::PathUtil,
+    tsconfig::{BuiltPathsCache, TsconfigCacheable},
 };
 
 /// Cache implementation used for caching filesystem access.
@@ -260,11 +262,18 @@ impl Cache {
             .cloned()
     }
 
-    pub(crate) fn get_tsconfig<F: FnOnce(&mut TsConfig) -> Result<(), ResolveError>>(
+    /// Returns the tsconfig at `path`, loading it when it is not cached.
+    ///
+    /// `callback` completes a freshly parsed tsconfig with what it `extends` and references.
+    /// It returns where the result may be cached: a tsconfig loaded with a circular `extends`
+    /// cut short depends on where the load started, so it is handed back uncached.
+    pub(crate) fn get_tsconfig<
+        F: FnOnce(&mut TsConfig) -> Result<TsconfigCacheable, ResolveError>,
+    >(
         &self,
         root: bool,
         path: &Path,
-        callback: F, // callback for modifying tsconfig with `extends`
+        callback: F,
     ) -> Result<Arc<TsConfig>, ResolveError> {
         // For root=true (caller tsconfig), check built cache first
         if root && let Some(tsconfig) = self.tsconfigs_built.get(path) {
@@ -319,21 +328,30 @@ impl Cache {
             })?;
 
         // Run callback (extends/references processing)
-        callback(&mut tsconfig)?;
+        let cacheable = callback(&mut tsconfig)?;
 
         // Cache raw version (callback applied, not built)
         tsconfig.set_should_build(false);
+        // The raw version is what other tsconfigs extend.
+        let cache_raw = cacheable == TsconfigCacheable::Yes;
         if root {
-            self.tsconfigs_raw.insert(path.to_path_buf(), Arc::new(tsconfig.clone()));
+            if cache_raw {
+                self.tsconfigs_raw.insert(path.to_path_buf(), Arc::new(tsconfig.clone()));
+            }
             // Build and cache built version
             tsconfig.set_should_build(true);
             let tsconfig = Arc::new(tsconfig.build(&self.tsconfig_paths_built));
-            self.tsconfigs_built.insert(path.to_path_buf(), Arc::clone(&tsconfig));
+            // The built version is only handed to a load that starts from this tsconfig.
+            if cacheable != TsconfigCacheable::No {
+                self.tsconfigs_built.insert(path.to_path_buf(), Arc::clone(&tsconfig));
+            }
             Ok(tsconfig)
         } else {
             // Return unbuilt version
             let tsconfig = Arc::new(tsconfig);
-            self.tsconfigs_raw.insert(path.to_path_buf(), Arc::clone(&tsconfig));
+            if cache_raw {
+                self.tsconfigs_raw.insert(path.to_path_buf(), Arc::clone(&tsconfig));
+            }
             Ok(tsconfig)
         }
     }
