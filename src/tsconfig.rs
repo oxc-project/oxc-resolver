@@ -12,7 +12,7 @@ use compact_str::CompactString;
 use dashmap::{DashMap, mapref::entry::Entry};
 use indexmap::IndexMap;
 use rustc_hash::{FxHashSet, FxHasher};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de::IgnoredAny};
 
 use crate::{
     ResolveError, TsconfigReferences,
@@ -72,6 +72,67 @@ pub enum TsconfigCacheable {
     /// Nowhere: it was loaded inside a circular `extends` that was cut short, so what it
     /// inherited depends on where the load started.
     No,
+}
+
+/// Deserializes `null` the way a key that is not there is read.
+fn deserialize_null_as_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Whether a key is set to `null`.
+#[derive(Clone, Copy, Debug, Default)]
+struct IsNull(bool);
+
+impl<'de> Deserialize<'de> for IsNull {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self(Option::<IgnoredAny>::deserialize(deserializer)?.is_none()))
+    }
+}
+
+/// The keys a tsconfig sets to `null`.
+///
+/// To [TsConfig] and [CompilerOptions] such a key reads like one that is not there. To
+/// `extends` it does not: a tsconfig does not inherit what it sets to `null`. See
+/// [TsConfig::extend_tsconfig].
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Nulls {
+    files: IsNull,
+    include: IsNull,
+    exclude: IsNull,
+    #[serde(deserialize_with = "deserialize_null_as_default")]
+    compiler_options: CompilerOptionsNulls,
+}
+
+/// The [CompilerOptions] a tsconfig sets to `null`, see [Nulls].
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CompilerOptionsNulls {
+    base_url: IsNull,
+    paths: IsNull,
+    experimental_decorators: IsNull,
+    emit_decorator_metadata: IsNull,
+    strict: IsNull,
+    strict_null_checks: IsNull,
+    use_define_for_class_fields: IsNull,
+    rewrite_relative_import_extensions: IsNull,
+    jsx: IsNull,
+    jsx_factory: IsNull,
+    jsx_fragment_factory: IsNull,
+    jsx_import_source: IsNull,
+    verbatim_module_syntax: IsNull,
+    preserve_value_imports: IsNull,
+    imports_not_used_as_values: IsNull,
+    target: IsNull,
+    module: IsNull,
+    allow_js: IsNull,
+    root_dirs: IsNull,
+    out_dir: IsNull,
+    declaration_dir: IsNull,
+    resolve_json_module: IsNull,
+    check_js: IsNull,
 }
 
 /// The built `compilerOptions.paths` of every tsconfig, shared between the tsconfigs that
@@ -196,10 +257,10 @@ pub struct TsConfig {
     #[serde(default)]
     pub extends: Option<ExtendsField>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_as_default")]
     pub compiler_options: CompilerOptions,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_as_default")]
     pub references: Vec<ProjectReference>,
 
     /// Resolved project references, in the order of [TsConfig::references].
@@ -245,6 +306,16 @@ pub struct TsConfig {
     /// `files`, `include` and `exclude` no longer change.
     #[serde(skip)]
     file_matcher: OnceLock<FileMatcher>,
+
+    /// The keys this tsconfig sets to `null` itself.
+    #[serde(skip)]
+    nulls: Nulls,
+
+    /// The compiler options this tsconfig does not inherit: the ones it sets to `null`, and
+    /// while its `extends` are merged the ones they set to `null`. See
+    /// [TsConfig::extend_tsconfig].
+    #[serde(skip)]
+    cleared: CompilerOptionsNulls,
 }
 
 impl TsConfig {
@@ -278,14 +349,25 @@ impl TsConfig {
         } else {
             serde_json::from_slice(&json)?
         };
+        // Few tsconfigs set anything to `null`, so the keys that are get a second pass.
+        if json.windows(4).any(|window| window == b"null") {
+            tsconfig.nulls = serde_json::from_slice(&json)?;
+            tsconfig.cleared = tsconfig.nulls.compiler_options.clone();
+        }
         tsconfig.root = root;
         tsconfig.path = path.to_path_buf();
         // A `jsconfig.json` is a tsconfig for JavaScript: `allowJs` is on unless it says
         // otherwise. That includes when it inherits `allowJs: false` through `extends`.
-        if tsconfig.compiler_options.allow_js.is_none() && path.ends_with("jsconfig.json") {
+        // `allowJs: null` says otherwise only beside `extends`: TypeScript looks at `null`
+        // when it merges what a tsconfig extends, and nowhere else.
+        if tsconfig.compiler_options.allow_js.is_none()
+            && path.ends_with("jsconfig.json")
+            && !(tsconfig.cleared.allow_js.0 && tsconfig.extends().next().is_some())
+        {
             tsconfig.compiler_options.allow_js = Some(true);
         }
         let canonical_directory = canonical_path.parent().unwrap();
+        tsconfig.compiler_options.paths_dir = canonical_directory.to_path_buf();
         tsconfig.compiler_options.paths_base =
             tsconfig.compiler_options.base_url.as_ref().map_or_else(
                 || canonical_directory.to_path_buf(),
@@ -469,174 +551,95 @@ impl TsConfig {
     }
 
     /// Inherits settings from the given tsconfig into `self`.
-    #[expect(clippy::too_many_lines, reason = "field-by-field merge of every inherited setting")]
+    ///
+    /// Only what `self` has not settled is inherited, so the caller passes the tsconfigs of an
+    /// `extends` array from the last one, which takes precedence, to the first.
+    ///
+    /// A key set to `null` settles it, the way TypeScript does:
+    ///
+    /// * `files`, `include` and `exclude` are not inherited by a tsconfig that has the key,
+    ///   whatever its value. With `null` the key is back at its default.
+    /// * A compiler option that `self` sets to `null` is not inherited. One that `tsconfig`
+    ///   sets to `null` is not inherited from the tsconfigs before it in the `extends` array
+    ///   either. A `null` further down, in what `tsconfig` extends, only goes as far as
+    ///   `tsconfig`.
     pub(crate) fn extend_tsconfig(&mut self, tsconfig: &Self) {
-        if self.files.is_none()
-            && let Some(files) = &tsconfig.files
-        {
-            self.files = Some(files.clone());
+        macro_rules! inherit_specs {
+            ($field:ident) => {
+                if self.$field.is_none() && !self.nulls.$field.0 {
+                    self.$field.clone_from(&tsconfig.$field);
+                }
+            };
         }
 
-        if self.include.is_none()
-            && let Some(include) = &tsconfig.include
-        {
-            self.include = Some(include.clone());
-        }
-
-        if self.exclude.is_none()
-            && let Some(exclude) = &tsconfig.exclude
-        {
-            self.exclude = Some(exclude.clone());
-        }
+        inherit_specs!(files);
+        inherit_specs!(include);
+        inherit_specs!(exclude);
 
         let compiler_options = &mut self.compiler_options;
+        let cleared = &mut self.cleared;
+        let base = &tsconfig.compiler_options;
+        let base_nulls = &tsconfig.nulls.compiler_options;
 
-        if compiler_options.base_url.is_none() {
-            compiler_options.base_url.clone_from(&tsconfig.compiler_options.base_url);
-            if tsconfig.compiler_options.base_url.is_some() {
-                compiler_options.paths_base.clone_from(&tsconfig.compiler_options.paths_base);
+        /// Inherits the option, and returns whether it did.
+        macro_rules! inherit {
+            ($field:ident) => {{
+                let settled = compiler_options.$field.is_some() || cleared.$field.0;
+                cleared.$field.0 |= base_nulls.$field.0;
+                let inherit = !settled && base.$field.is_some();
+                if inherit {
+                    compiler_options.$field.clone_from(&base.$field);
+                }
+                inherit
+            }};
+        }
+
+        // `paths` are relative to `baseUrl`, and without one to the directory of the tsconfig
+        // that declares them.
+        if inherit!(base_url) {
+            compiler_options.paths_base.clone_from(&base.paths_base);
+        }
+        if compiler_options.paths.is_none()
+            && !cleared.paths.0
+            && !base_nulls.paths.0
+            && compiler_options.base_url.is_none()
+        {
+            if base.base_url.is_none() {
+                compiler_options.paths_base.clone_from(&base.paths_base);
+            } else if base.paths.is_some() {
+                // `tsconfig` has a `baseUrl` that `self` does not inherit.
+                compiler_options.paths_base.clone_from(&base.paths_dir);
             }
         }
-        if compiler_options.paths.is_none() {
-            if compiler_options.base_url.is_none() && tsconfig.compiler_options.base_url.is_none() {
-                compiler_options.paths_base.clone_from(&tsconfig.compiler_options.paths_base);
-            }
-            compiler_options.paths.clone_from(&tsconfig.compiler_options.paths);
+        if inherit!(paths) {
+            compiler_options.paths_dir.clone_from(&base.paths_dir);
         }
 
-        if compiler_options.experimental_decorators.is_none()
-            && let Some(experimental_decorators) =
-                &tsconfig.compiler_options.experimental_decorators
-        {
-            compiler_options.experimental_decorators = Some(*experimental_decorators);
-        }
-
-        if compiler_options.emit_decorator_metadata.is_none()
-            && let Some(emit_decorator_metadata) =
-                &tsconfig.compiler_options.emit_decorator_metadata
-        {
-            compiler_options.emit_decorator_metadata = Some(*emit_decorator_metadata);
-        }
-
-        if compiler_options.strict.is_none()
-            && let Some(strict) = &tsconfig.compiler_options.strict
-        {
-            compiler_options.strict = Some(*strict);
-        }
-
-        if compiler_options.strict_null_checks.is_none()
-            && let Some(strict_null_checks) = &tsconfig.compiler_options.strict_null_checks
-        {
-            compiler_options.strict_null_checks = Some(*strict_null_checks);
-        }
-
-        if compiler_options.use_define_for_class_fields.is_none()
-            && let Some(use_define_for_class_fields) =
-                &tsconfig.compiler_options.use_define_for_class_fields
-        {
-            compiler_options.use_define_for_class_fields = Some(*use_define_for_class_fields);
-        }
-
-        if compiler_options.rewrite_relative_import_extensions.is_none()
-            && let Some(rewrite_relative_import_extensions) =
-                &tsconfig.compiler_options.rewrite_relative_import_extensions
-        {
-            compiler_options.rewrite_relative_import_extensions =
-                Some(*rewrite_relative_import_extensions);
-        }
-
-        if compiler_options.jsx.is_none()
-            && let Some(jsx) = &tsconfig.compiler_options.jsx
-        {
-            compiler_options.jsx = Some(jsx.clone());
-        }
-
-        if compiler_options.jsx_factory.is_none()
-            && let Some(jsx_factory) = &tsconfig.compiler_options.jsx_factory
-        {
-            compiler_options.jsx_factory = Some(jsx_factory.clone());
-        }
-
-        if compiler_options.jsx_fragment_factory.is_none()
-            && let Some(jsx_fragment_factory) = &tsconfig.compiler_options.jsx_fragment_factory
-        {
-            compiler_options.jsx_fragment_factory = Some(jsx_fragment_factory.clone());
-        }
-
-        if compiler_options.jsx_import_source.is_none()
-            && let Some(jsx_import_source) = &tsconfig.compiler_options.jsx_import_source
-        {
-            compiler_options.jsx_import_source = Some(jsx_import_source.clone());
-        }
-
-        if compiler_options.verbatim_module_syntax.is_none()
-            && let Some(verbatim_module_syntax) = &tsconfig.compiler_options.verbatim_module_syntax
-        {
-            compiler_options.verbatim_module_syntax = Some(*verbatim_module_syntax);
-        }
-
-        if compiler_options.preserve_value_imports.is_none()
-            && let Some(preserve_value_imports) = &tsconfig.compiler_options.preserve_value_imports
-        {
-            compiler_options.preserve_value_imports = Some(*preserve_value_imports);
-        }
-
-        if compiler_options.imports_not_used_as_values.is_none()
-            && let Some(imports_not_used_as_values) =
-                &tsconfig.compiler_options.imports_not_used_as_values
-        {
-            compiler_options.imports_not_used_as_values = Some(imports_not_used_as_values.clone());
-        }
-
-        if compiler_options.target.is_none()
-            && let Some(target) = &tsconfig.compiler_options.target
-        {
-            compiler_options.target = Some(target.clone());
-        }
-
-        if compiler_options.module.is_none()
-            && let Some(module) = &tsconfig.compiler_options.module
-        {
-            compiler_options.module = Some(module.clone());
-        }
-
-        if compiler_options.allow_js.is_none()
-            && let Some(allow_js) = &tsconfig.compiler_options.allow_js
-        {
-            compiler_options.allow_js = Some(*allow_js);
-        }
-
-        if compiler_options.root_dirs.is_none()
-            && let Some(root_dirs) = &tsconfig.compiler_options.root_dirs
-        {
-            compiler_options.root_dirs = Some(root_dirs.clone());
-        }
-
-        if compiler_options.out_dir.is_none()
-            && let Some(out_dir) = &tsconfig.compiler_options.out_dir
-        {
-            compiler_options.out_dir = Some(out_dir.clone());
+        inherit!(experimental_decorators);
+        inherit!(emit_decorator_metadata);
+        inherit!(strict);
+        inherit!(strict_null_checks);
+        inherit!(use_define_for_class_fields);
+        inherit!(rewrite_relative_import_extensions);
+        inherit!(jsx);
+        inherit!(jsx_factory);
+        inherit!(jsx_fragment_factory);
+        inherit!(jsx_import_source);
+        inherit!(verbatim_module_syntax);
+        inherit!(preserve_value_imports);
+        inherit!(imports_not_used_as_values);
+        inherit!(target);
+        inherit!(module);
+        inherit!(allow_js);
+        inherit!(root_dirs);
+        if inherit!(out_dir) {
             self.out_dir_exclude.clone_from(&tsconfig.out_dir_exclude);
         }
-
-        if compiler_options.declaration_dir.is_none()
-            && let Some(declaration_dir) = &tsconfig.compiler_options.declaration_dir
-        {
-            compiler_options.declaration_dir = Some(declaration_dir.clone());
+        if inherit!(declaration_dir) {
             self.declaration_dir_exclude.clone_from(&tsconfig.declaration_dir_exclude);
         }
-
-        if compiler_options.resolve_json_module.is_none()
-            && let Some(resolve_json_module) = &tsconfig.compiler_options.resolve_json_module
-        {
-            compiler_options.resolve_json_module = Some(*resolve_json_module);
-        }
-
-        if compiler_options.check_js.is_none()
-            && let Some(check_js) = &tsconfig.compiler_options.check_js
-        {
-            compiler_options.check_js = Some(*check_js);
-        }
+        inherit!(resolve_json_module);
+        inherit!(check_js);
     }
 
     /// "Build" the root tsconfig, resolve:
@@ -851,6 +854,11 @@ pub struct CompilerOptions {
     /// The "base_url" at which this tsconfig is defined.
     #[serde(skip)]
     pub(crate) paths_base: PathBuf,
+
+    /// The directory of the tsconfig that declares `paths`, which is what they are relative
+    /// to without a `baseUrl`.
+    #[serde(skip)]
+    paths_dir: PathBuf,
 
     /// <https://www.typescriptlang.org/tsconfig/#experimentalDecorators>
     pub experimental_decorators: Option<bool>,

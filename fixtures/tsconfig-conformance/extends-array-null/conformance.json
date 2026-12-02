@@ -1,0 +1,17 @@
+{
+  "description": "In an `extends` array, a tsconfig that sets an option to `null` clears what the tsconfigs before it set. A `null` in a tsconfig it extends in turn does not, and neither does one in a tsconfig further to the front.",
+  "checks": [
+    {
+      "importer": "direct/src/b.ts",
+      "specifier": "@/a"
+    },
+    {
+      "importer": "indirect/src/b.ts",
+      "specifier": "@/a"
+    },
+    {
+      "importer": "reversed/src/b.ts",
+      "specifier": "@/a"
+    }
+  ]
+}

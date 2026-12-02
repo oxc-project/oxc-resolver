@@ -1,0 +1,17 @@
+{
+  "description": "A tsconfig that sets `files`, `include` or `exclude` to `null` does not inherit the key, which is then at its default.",
+  "checks": [
+    {
+      "importer": "include/scripts/tool.ts",
+      "specifier": "@/a"
+    },
+    {
+      "importer": "exclude/src/generated/gen.ts",
+      "specifier": "@/a"
+    },
+    {
+      "importer": "files/src/b.ts",
+      "specifier": "@/a"
+    }
+  ]
+}

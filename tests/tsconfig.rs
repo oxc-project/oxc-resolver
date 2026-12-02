@@ -514,3 +514,46 @@ fn jsconfig_is_discovered() {
     let resolved = strict.resolve_file(dir.join("src/a.js"), "@/b").map(|r| r.full_path());
     assert_eq!(resolved, Err(ResolveError::NotFound("@/b".into())));
 }
+
+#[test]
+fn explicit_null_is_not_inherited() {
+    let strict = Resolver::new(ResolveOptions {
+        extensions: vec![".ts".into(), ".js".into()],
+        tsconfig: Some(TsconfigDiscovery::AutoStrict),
+        ..ResolveOptions::default()
+    });
+
+    #[rustfmt::skip]
+    let cases = [
+        // `paths: null` clears the inherited `paths`.
+        ("extends-paths-null", "src/b.ts", "@/a", None),
+        // In an `extends` array it clears the `paths` of the tsconfigs before it,
+        ("extends-array-null/direct", "src/b.ts", "@/a", None),
+        // unless the `null` is in a tsconfig further down or further to the front.
+        ("extends-array-null/indirect", "src/b.ts", "@/a", Some("src/a.ts")),
+        ("extends-array-null/reversed", "src/b.ts", "@/a", Some("src/a.ts")),
+        // `files`, `include` and `exclude` set to `null` are back at their default, so the
+        // tsconfig lists these files.
+        ("extends-specs-null/include", "scripts/tool.ts", "@/a", Some("src/a.ts")),
+        ("extends-specs-null/exclude", "src/generated/gen.ts", "@/a", Some("src/a.ts")),
+        ("extends-specs-null/files", "src/b.ts", "@/a", Some("src/a.ts")),
+        // An `outDir` that is not inherited is not excluded.
+        ("extends-out-dir-null", "dist/gen.ts", "@/a", Some("src/a.ts")),
+        // Without the inherited `baseUrl`, `paths` are relative to the tsconfig they are in.
+        ("extends-base-url-null", "src/b.ts", "@/a", Some("src/a.ts")),
+        // `allowJs: null` in a `jsconfig.json` counts when it extends another tsconfig.
+        ("jsconfig-allow-js-null/alone", "src/a.js", "@/b", Some("src/b.js")),
+        ("jsconfig-allow-js-null/extending", "src/a.js", "@/b", None),
+        // `null` in place of an object or an array reads as a missing key.
+        ("null-compiler-options-and-references", "options/b.ts", "@/a", Some("src/a.ts")),
+        ("null-compiler-options-and-references", "references/b.ts", "@/a", Some("src/a.ts")),
+    ];
+    for (scenario, importer, specifier, expected) in cases {
+        let dir = conformance_fixture(scenario);
+        let resolved = strict.resolve_file(dir.join(importer), specifier).map(|r| r.full_path());
+        let expected = expected
+            .map(|expected| dir.join(expected))
+            .ok_or_else(|| ResolveError::NotFound(specifier.into()));
+        assert_eq!(resolved, expected, "{scenario} {importer}");
+    }
+}
