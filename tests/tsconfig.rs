@@ -472,3 +472,45 @@ fn manual_tsconfig_given_as_a_relative_path() {
     let path = resolver.resolve_file(dir.join("src/main.ts"), "@owner").unwrap().full_path();
     assert_eq!(env::current_dir().unwrap().join(path), dir.join("owner/leaf.ts"));
 }
+
+/// `jsconfig.json` is found like `tsconfig.json` (#1478), and has `allowJs` on.
+#[test]
+fn jsconfig_is_discovered() {
+    let new_resolver = |tsconfig| {
+        Resolver::new(ResolveOptions {
+            extensions: vec![".ts".into(), ".js".into()],
+            tsconfig: Some(tsconfig),
+            ..ResolveOptions::default()
+        })
+    };
+    let strict = new_resolver(TsconfigDiscovery::AutoStrict);
+    let default = new_resolver(TsconfigDiscovery::Auto);
+
+    #[rustfmt::skip]
+    let cases = [
+        // A `jsconfig.json` on its own.
+        ("jsconfig", "src/a.js", "s/b", "src/b.js"),
+        // Beside a `tsconfig.json`, which lists the TypeScript file and not the JavaScript one.
+        ("jsconfig-beside-tsconfig", "src/a.ts", "@owner", "owner/tsconfig.ts"),
+        ("jsconfig-beside-tsconfig", "src/b.js", "@owner", "owner/jsconfig.ts"),
+        // Above a `tsconfig.json` with `include: ["src"]`.
+        ("jsconfig-above-tsconfig", "app/src/index.ts", "@owner", "app/owner/tsconfig.ts"),
+        ("jsconfig-above-tsconfig", "app/scripts/tool.js", "@owner", "owner/jsconfig.ts"),
+        ("jsconfig-above-tsconfig", "app/scripts/tool-types.ts", "@owner", "owner/jsconfig.ts"),
+        // The `allowJs: false` that it inherits does not turn `allowJs` off.
+        ("jsconfig-extends-allow-js-false", "src/a.js", "@/b", "src/b.js"),
+    ];
+    for (scenario, importer, specifier, expected) in cases {
+        let dir = conformance_fixture(scenario);
+        for resolver in [&strict, &default] {
+            let resolved =
+                resolver.resolve_file(dir.join(importer), specifier).map(|r| r.full_path());
+            assert_eq!(resolved, Ok(dir.join(expected)), "{scenario} {importer}");
+        }
+    }
+
+    // Its own `allowJs: false` does.
+    let dir = conformance_fixture("jsconfig-allow-js-false");
+    let resolved = strict.resolve_file(dir.join("src/a.js"), "@/b").map(|r| r.full_path());
+    assert_eq!(resolved, Err(ResolveError::NotFound("@/b".into())));
+}

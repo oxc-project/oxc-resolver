@@ -1,0 +1,9 @@
+{
+  "description": "`allowJs` is on in a `jsconfig.json` unless it says otherwise itself. An `allowJs: false` it inherits does not count.",
+  "checks": [
+    {
+      "importer": "src/a.js",
+      "specifier": "@/b"
+    }
+  ]
+}

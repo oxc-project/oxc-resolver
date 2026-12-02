@@ -562,8 +562,9 @@ impl std::fmt::Debug for Restriction {
 /// How the tsconfig of an importing file is found, for [ResolveOptions::tsconfig].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TsconfigDiscovery {
-    /// Find the tsconfig of each importing file, starting from the `tsconfig.json` nearest to
-    /// it. This works with [crate::ResolverImpl::resolve_file], which knows the importing file.
+    /// Find the tsconfig of each importing file, starting from the `tsconfig.json` or
+    /// `jsconfig.json` nearest to it. This works with [crate::ResolverImpl::resolve_file],
+    /// which knows the importing file.
     ///
     /// The tsconfig is the one that lists the file through `files`, `include` and `exclude`,
     /// searched the way TypeScript does, see [crate::ResolverImpl::find_tsconfig].

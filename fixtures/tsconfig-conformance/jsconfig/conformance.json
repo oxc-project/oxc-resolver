@@ -3,8 +3,7 @@
   "checks": [
     {
       "importer": "src/a.js",
-      "specifier": "s/b",
-      "todo": "#1478: jsconfig.json is not discovered"
+      "specifier": "s/b"
     }
   ]
 }
