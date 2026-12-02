@@ -1,0 +1,25 @@
+{
+  "description": "Wildcards skip `bower_components` and `jspm_packages`, as they skip `node_modules`.",
+  "checks": [
+    {
+      "importer": "bower_components/widget/index.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    },
+    {
+      "importer": "jspm_packages/widget/index.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    }
+  ]
+}

@@ -60,6 +60,7 @@ mod resolution;
 mod specifier;
 mod ts_semver;
 mod tsconfig;
+mod tsconfig_matcher;
 mod tsconfig_resolver;
 #[cfg(target_os = "windows")]
 mod windows;

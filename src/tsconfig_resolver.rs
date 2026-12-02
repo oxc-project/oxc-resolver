@@ -146,11 +146,16 @@ impl ResolverImpl {
     /// Otherwise no tsconfig lists `path`, and the result is `None` with
     /// [TsconfigDiscovery::AutoStrict]. With [TsconfigDiscovery::Auto] it is
     ///
-    /// 5. what step 2 finds in the `tsconfig.json` of step 1 when it looks for a tsconfig that
-    ///    would list `path` if it were a file TypeScript compiles, that is, one that turns
-    ///    `path` down only for its extension (`src/App.vue` with `"include": ["src"]`, or a
-    ///    `.js` file without `allowJs`);
+    /// 5. what step 2 finds in the `tsconfig.json` of step 1 when it looks for a tsconfig
+    ///    whose `include` covers `path` and leaves it out for the kind of file it is: one that
+    ///    TypeScript does not compile (`src/App.vue` with `"include": ["src"]`, or a `.js` file
+    ///    without `allowJs`), or one that wildcards skip (`src/.generated/a.ts`, a `.min.js`
+    ///    file);
     /// 6. the `tsconfig.json` of step 1, and `None` only when there is none.
+    ///
+    /// `files`, `include` and `exclude` list the files that they list in TypeScript, with one
+    /// difference: an `include` pattern that names an extension TypeScript does not compile,
+    /// like `src/**/*.vue`, lists those files.
     ///
     /// With [TsconfigDiscovery::Manual], steps 2 and 4 are run on the configured tsconfig, which
     /// is the result when the search finds nothing.
@@ -167,7 +172,8 @@ impl ResolverImpl {
         path: P,
     ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
         let path = path.as_ref().to_string_lossy();
-        let specifier = Specifier::parse(path.as_ref()).map_err(ResolveError::Specifier)?;
+        let specifier =
+            Specifier::parse_file_path(path.as_ref()).map_err(ResolveError::Specifier)?;
         let path = Path::new(specifier.path());
         let cached_path = self.cache.value(path);
         self.find_tsconfig_tracing(&cached_path)
@@ -190,7 +196,18 @@ impl ResolverImpl {
         cached_path
             .resolved_tsconfig
             .get_or_try_init(|| {
-                let tsconfig = self.find_tsconfig_impl(cached_path)?;
+                // Like TypeScript, look for the project of the normalized path: `src/./a.ts`
+                // is the file that `files` and `include` list as `src/a.ts`.
+                let tsconfig = match normalized_path(cached_path.path()) {
+                    Some(path) => {
+                        let cached_path = self.cache.value(&path);
+                        cached_path
+                            .resolved_tsconfig
+                            .get_or_try_init(|| self.find_tsconfig_impl(&cached_path))
+                            .cloned()?
+                    }
+                    None => self.find_tsconfig_impl(cached_path)?,
+                };
                 tracing::debug!(path = %cached_path, ret = ?tsconfig);
                 Ok(tsconfig)
             })
@@ -717,4 +734,28 @@ impl ResolverImpl {
         }
         path.to_path_buf()
     }
+}
+
+/// `path` without its `.` and `..` components and its repeated separators, when it has any.
+fn normalized_path(path: &Path) -> Option<PathBuf> {
+    let is_separator = |byte: &u8| *byte == b'/' || (cfg!(windows) && *byte == b'\\');
+    let bytes = path.as_os_str().as_encoded_bytes();
+    // A path may end with a separator.
+    let bytes = match bytes.split_last() {
+        Some((last, bytes)) if is_separator(last) => bytes,
+        _ => bytes,
+    };
+    let is_redundant = bytes.split(is_separator).enumerate().any(|(index, component)| {
+        match component {
+            b"." | b".." => true,
+            // A separator that follows one. A Windows path may begin with two (`\\?\C:\`,
+            // `\\server\share`).
+            b"" => index > 1,
+            _ => false,
+        }
+    });
+    // A path that is left the way it was is not looked up under another one.
+    is_redundant
+        .then(|| path.normalize())
+        .filter(|normalized| normalized.as_os_str() != path.as_os_str())
 }

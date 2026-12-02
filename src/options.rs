@@ -570,8 +570,8 @@ pub enum TsconfigDiscovery {
     ///
     /// TypeScript also puts a file in a project when a file of the project imports it, which a
     /// resolver cannot know. So a file that no tsconfig lists is not left without one: it gets
-    /// the nearest `tsconfig.json`, or a tsconfig that one references when it would list the
-    /// file if it were a file TypeScript compiles. That is how `src/App.vue` gets
+    /// the nearest `tsconfig.json`, or a tsconfig that one references when its `include` covers
+    /// the file and leaves it out for the kind of file it is. That is how `src/App.vue` gets
     /// `tsconfig.app.json` with `"include": ["src"]` rather than the `tsconfig.json` that only
     /// references it.
     Auto,

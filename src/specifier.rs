@@ -33,6 +33,19 @@ impl<'a> Specifier<'a> {
         Ok(Self { path, query, fragment })
     }
 
+    /// Parses the path of a file, which may be followed by a query and a fragment.
+    ///
+    /// On Windows this may be a verbatim path (`\\?\C:\project\a.ts`), which is what
+    /// canonicalizing a path gives. Its `?` belongs to the path.
+    pub fn parse_file_path(path: &'a str) -> Result<Self, SpecifierError> {
+        const VERBATIM_PREFIX: &str = r"\\?\";
+        if cfg!(windows) && path.starts_with(VERBATIM_PREFIX) {
+            let (path, query, fragment) = Self::parse_query_fragment(path, VERBATIM_PREFIX.len());
+            return Ok(Self { path, query, fragment });
+        }
+        Self::parse(path)
+    }
+
     fn parse_query_fragment(
         specifier: &'a str,
         skip: usize,

@@ -1,0 +1,29 @@
+{
+  "description": "The `outDir` and `declarationDir` a tsconfig inherits are excluded too: `outDir` relative to the tsconfig that declares it, `${configDir}` relative to the one that inherits it.",
+  "checks": [
+    {
+      "importer": "src/b.ts",
+      "specifier": "@/a"
+    },
+    {
+      "importer": "dist/gen.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    },
+    {
+      "importer": "types/gen.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    }
+  ]
+}

@@ -4,9 +4,6 @@
     {
       "importer": "src/v1.0/old.ts",
       "specifier": "@/a",
-      "todo": {
-        "auto-strict": "#1324: `exclude` does not cover what is below the entry it matches"
-      },
       "deviation": {
         "auto": {
           "resolved": "src/a.ts",
@@ -17,9 +14,6 @@
     {
       "importer": "src/x/__tests__/deep/t.ts",
       "specifier": "@/a",
-      "todo": {
-        "auto-strict": "#1324: `exclude` does not cover what is below the entry it matches"
-      },
       "deviation": {
         "auto": {
           "resolved": "src/a.ts",

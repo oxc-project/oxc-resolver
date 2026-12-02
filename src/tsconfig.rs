@@ -5,7 +5,7 @@ use std::{
     hash::{BuildHasherDefault, Hash, Hasher},
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use compact_str::CompactString;
@@ -18,6 +18,9 @@ use crate::{
     ResolveError, TsconfigReferences,
     path::{PathUtil, is_path_relative},
     replace_bom_with_whitespace,
+    tsconfig_matcher::{
+        FileMatch, FileMatcher, invalid_dot_dot_after_recursive_wildcard, to_forward_slashes,
+    },
 };
 
 /// Template variable `${configDir}` for substitution of config files
@@ -227,6 +230,21 @@ pub struct TsConfig {
     /// See [TsConfig::diagnostics].
     #[serde(skip)]
     diagnostics: Vec<TsconfigDiagnostic>,
+
+    /// `compilerOptions.outDir`, which `exclude` defaults to. Unlike
+    /// [CompilerOptions::out_dir], it is anchored the way `exclude` is: at the directory the
+    /// declaring tsconfig was reached through, not at its real directory.
+    #[serde(skip)]
+    out_dir_exclude: Option<PathBuf>,
+
+    /// `compilerOptions.declarationDir`, like `out_dir_exclude`.
+    #[serde(skip)]
+    declaration_dir_exclude: Option<PathBuf>,
+
+    /// See [TsConfig::file_matcher]. Empty until the tsconfig is built and shared, when
+    /// `files`, `include` and `exclude` no longer change.
+    #[serde(skip)]
+    file_matcher: OnceLock<FileMatcher>,
 }
 
 impl TsConfig {
@@ -283,11 +301,25 @@ impl TsConfig {
             .flatten()
         {
             for path in paths {
-                if !is_template_path(path) {
+                // A spec TypeScript rejects is left as written, for the matcher to reject.
+                // Anchoring would resolve the `..` that makes it one.
+                if !is_template_path(path)
+                    && !invalid_dot_dot_after_recursive_wildcard(&to_forward_slashes(
+                        path.to_string_lossy(),
+                    ))
+                {
                     *path = directory.normalize_with(&path);
                 }
             }
         }
+        let anchor_exclude = |path: &Option<PathBuf>| {
+            path.as_ref().map(|path| {
+                if is_template_path(path) { path.clone() } else { directory.normalize_with(path) }
+            })
+        };
+        tsconfig.out_dir_exclude = anchor_exclude(&tsconfig.compiler_options.out_dir);
+        tsconfig.declaration_dir_exclude =
+            anchor_exclude(&tsconfig.compiler_options.declaration_dir);
         if let Some(root_dirs) = &mut tsconfig.compiler_options.root_dirs {
             for root_dir in root_dirs.iter_mut() {
                 if !is_template_path(root_dir) {
@@ -579,12 +611,14 @@ impl TsConfig {
             && let Some(out_dir) = &tsconfig.compiler_options.out_dir
         {
             compiler_options.out_dir = Some(out_dir.clone());
+            self.out_dir_exclude.clone_from(&tsconfig.out_dir_exclude);
         }
 
         if compiler_options.declaration_dir.is_none()
             && let Some(declaration_dir) = &tsconfig.compiler_options.declaration_dir
         {
             compiler_options.declaration_dir = Some(declaration_dir.clone());
+            self.declaration_dir_exclude.clone_from(&tsconfig.declaration_dir_exclude);
         }
 
         if compiler_options.resolve_json_module.is_none()
@@ -887,24 +921,6 @@ pub enum ExtendsField {
     Multiple(Vec<String>),
 }
 
-/// How a file matches the `files`, `include` and `exclude` of a tsconfig.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum FileMatch {
-    /// The tsconfig does not list the file.
-    None,
-    /// The tsconfig would list the file if it were one TypeScript compiles. It is turned down
-    /// only for its extension: it is not a TypeScript file, or it is a JavaScript file and
-    /// `allowJs` is off.
-    Relaxed,
-    /// The tsconfig lists the file.
-    Exact,
-}
-
-/// Normalize Windows `\` to `/` for glob matching, without allocating when there's nothing to replace.
-fn to_forward_slashes(s: Cow<'_, str>) -> Cow<'_, str> {
-    if s.contains('\\') { Cow::Owned(s.replace('\\', "/")) } else { s }
-}
-
 /// Whether a tsconfig that lists a file is the only one to do so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ownership {
@@ -930,14 +946,14 @@ enum Ownership {
 /// What TypeScript goes by is the program of a project, which also has the files it reaches
 /// through imports. A resolver does not know those, so a tsconfig owns the files it lists.
 ///
-/// For a file that no tsconfig lists, a `relaxed` search also keeps a tsconfig that would list
-/// it if it were a file TypeScript compiles ([FileMatch::Relaxed]). It looks for one the same
-/// way, but only in the first tsconfig searched, the nearest one, and what that references: a
-/// file TypeScript does not compile belongs with the project around it, not with a tsconfig
+/// For a file that no tsconfig lists, a `relaxed` search also keeps a tsconfig whose `include`
+/// covers the file and leaves it out for the kind of file it is ([FileMatch::Relaxed]). It
+/// looks for one the same way, but only in the first tsconfig searched, the nearest one, and
+/// what that references: such a file belongs with the project around it, not with a tsconfig
 /// further up that happens to cover the whole directory tree.
 pub struct OwnerSearch<'a> {
-    /// The file to find the owner of.
-    path: &'a Path,
+    /// The file to find the owner of, with `/` separators.
+    path: Cow<'a, str>,
     /// Loads the tsconfig at a path, with its references.
     load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
     /// Whether the tsconfigs searched next are also asked if they would list the file.
@@ -959,7 +975,7 @@ impl<'a> OwnerSearch<'a> {
         load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
     ) -> Self {
         Self {
-            path,
+            path: to_forward_slashes(path.to_string_lossy()),
             load,
             relaxed,
             searched: FxHashSet::default(),
@@ -977,7 +993,7 @@ impl<'a> OwnerSearch<'a> {
         let mut current = tsconfig;
         loop {
             if !self.searched.contains(current.path()) {
-                match current.file_match(self.path, self.relaxed) {
+                match current.file_match(&self.path, self.relaxed) {
                     FileMatch::Exact => match self.ownership(current, FileMatch::Exact) {
                         Ownership::Direct => return Some(Arc::clone(current)),
                         Ownership::Shared if fallback.is_none() => fallback = Some(current),
@@ -1021,7 +1037,7 @@ impl<'a> OwnerSearch<'a> {
     fn ownership(&self, tsconfig: &Arc<TsConfig>, file_match: FileMatch) -> Ownership {
         let relaxed = file_match == FileMatch::Relaxed;
         let matches_file =
-            |tsconfig: &TsConfig| tsconfig.file_match(self.path, relaxed) >= file_match;
+            |tsconfig: &TsConfig| tsconfig.file_match(&self.path, relaxed) >= file_match;
         let shared = if tsconfig.in_reference_cycle {
             self.any_referenced_tsconfig_in_cycle(tsconfig, matches_file)
         } else {
@@ -1060,122 +1076,48 @@ impl<'a> OwnerSearch<'a> {
 
 /// Tsconfig resolver
 impl TsConfig {
-    /// How `path` matches the `files`, `include` and `exclude` of this tsconfig.
+    /// How `path`, an absolute path with `/` separators, matches the `files`, `include` and
+    /// `exclude` of this tsconfig.
     ///
     /// [FileMatch::Relaxed] is only looked for when `relaxed` is set.
-    fn file_match(&self, path: &Path, relaxed: bool) -> FileMatch {
-        // 1. Check files array (highest priority - overrides exclude)
-        if self.files.as_ref().is_some_and(|files| files.iter().any(|file| Path::new(file) == path))
-        {
-            return FileMatch::Exact;
-        }
-        // 2. A `.js`-family file with `allowJs` off (even if a glob names `.js`) and an
-        //    extensionless path are not program inputs.
-        let best = if self.is_extensionless_or_uncompiled_js(path) {
-            FileMatch::Relaxed
-        } else {
-            FileMatch::Exact
-        };
-        if best == FileMatch::Relaxed && !relaxed {
-            return FileMatch::None;
-        }
-        // 3. Check include patterns
-        let included = match &self.include {
-            Some(include_patterns) => self.glob_matches(path, include_patterns, relaxed),
-            None if self.files.is_some() => FileMatch::None,
-            // The default `**/*` is scoped to the tsconfig directory; as a wildcard pattern it
-            // is restricted to the configured TS/JS extensions, same as the gate in
-            // `glob_match`.
-            None if !path.starts_with(self.directory()) => FileMatch::None,
-            None if self.is_file_extension_allowed_in_tsconfig(path) => FileMatch::Exact,
-            None if relaxed => FileMatch::Relaxed,
-            None => FileMatch::None,
-        }
-        .min(best);
-        // 4. Check exclude patterns. Like `include`, a wildcard `exclude` is about the files
-        //    TypeScript compiles, so for any other file it is matched without that rule.
-        let excluded = |relaxed| {
-            self.exclude.as_ref().is_some_and(|exclude_patterns| {
-                self.glob_matches(path, exclude_patterns, relaxed) != FileMatch::None
-            })
-        };
-        match included {
-            FileMatch::Exact if !excluded(false) => FileMatch::Exact,
-            FileMatch::Relaxed if !excluded(true) => FileMatch::Relaxed,
-            _ => FileMatch::None,
-        }
+    fn file_match(&self, path: &str, relaxed: bool) -> FileMatch {
+        self.file_matcher().file_match(path, relaxed)
     }
 
-    /// The best match of `path` against `patterns`.
-    fn glob_matches(&self, path: &Path, patterns: &[PathBuf], relaxed: bool) -> FileMatch {
-        let path_str = to_forward_slashes(path.to_string_lossy());
-        let mut best = FileMatch::None;
-        for pattern in patterns {
-            let pattern = to_forward_slashes(pattern.to_string_lossy());
-            best = best.max(self.glob_match(pattern.as_ref(), path, path_str.as_ref(), relaxed));
-            if best == FileMatch::Exact {
-                break;
-            }
-        }
-        best
-    }
-
-    fn glob_match(&self, pattern: &str, path: &Path, path_str: &str, relaxed: bool) -> FileMatch {
-        if pattern == path_str {
-            return FileMatch::Exact;
-        }
-        // Normalize pattern: add implicit /**/* for directory patterns
-        // Find the part after the last '/' to check if it looks like a directory
-        let after_last_slash = pattern.rsplit('/').next().unwrap_or(pattern);
-        let needs_implicit_glob = !after_last_slash.contains(['.', '*', '?']);
-        let pattern = if needs_implicit_glob {
-            Cow::Owned(format!(
-                "{pattern}{}",
-                if pattern.ends_with('/') { "**/*" } else { "/**/*" }
-            ))
-        } else {
-            Cow::Borrowed(pattern)
-        };
-        // Extension gate, applied only to wildcard-terminated patterns: a pattern
-        // ending in `*` (e.g. the default `**/*`, or a bare directory like `src`
-        // that expands to `src/**/*`) matches "any file", so — mirroring
-        // TypeScript — it is restricted to the configured TS/JS extensions.
-        // A pattern naming an explicit extension (e.g. `src/**/*.vue`) does not
-        // end in `*` and is matched verbatim below; this is what lets
-        // solution-style tsconfigs claim explicitly-included non-TS files such
-        // as `.vue` / `.svelte` (e.g. the Vite Vue scaffold).
-        let gated = pattern.ends_with('*') && !self.is_file_extension_allowed_in_tsconfig(path);
-        if gated && !relaxed {
-            return FileMatch::None;
-        }
-        if !fast_glob::glob_match(pattern.as_ref(), path_str) {
-            FileMatch::None
-        } else if gated {
-            FileMatch::Relaxed
-        } else {
-            FileMatch::Exact
-        }
-    }
-
-    fn is_file_extension_allowed_in_tsconfig(&self, path: &Path) -> bool {
-        const TS_EXTENSIONS: [&str; 4] = ["ts", "tsx", "mts", "cts"];
-        const JS_EXTENSIONS: [&str; 4] = ["js", "jsx", "mjs", "cjs"];
-        let allow_js = self.compiler_options.allow_js.is_some_and(|b| b);
-        path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-            TS_EXTENSIONS.contains(&ext)
-                || if allow_js { JS_EXTENSIONS.contains(&ext) } else { false }
+    /// `files`, `include` and `exclude`, compiled when a file is first matched.
+    fn file_matcher(&self) -> &FileMatcher {
+        self.file_matcher.get_or_init(|| {
+            let directory = self.directory();
+            // Without `files` and `include`, a tsconfig includes everything in its directory.
+            let default_include;
+            let include = match (&self.include, &self.files) {
+                (Some(include), _) => include.as_slice(),
+                (None, Some(_)) => &[],
+                (None, None) => {
+                    default_include = [directory.join("**/*")];
+                    default_include.as_slice()
+                }
+            };
+            // Without `exclude`, a tsconfig excludes what it emits.
+            let exclude = self.exclude.as_deref().map_or_else(
+                || {
+                    [&self.out_dir_exclude, &self.declaration_dir_exclude]
+                        .into_iter()
+                        .flatten()
+                        .map(|path| {
+                            substitute_template(path, directory).unwrap_or_else(|| path.clone())
+                        })
+                        .collect()
+                },
+                Cow::Borrowed,
+            );
+            FileMatcher::new(
+                self.files.as_deref().unwrap_or_default(),
+                include,
+                &exclude,
+                self.compiler_options.allow_js == Some(true),
+            )
         })
-    }
-
-    /// Whether `path` has no extension (typically a directory) or a `.js`-family
-    /// extension this tsconfig does not compile (`allowJs` off). Unlike
-    /// `is_file_extension_allowed_in_tsconfig`, it excludes genuine non-TS files
-    /// (e.g. `.vue`), which must instead be claimed through `include`.
-    fn is_extensionless_or_uncompiled_js(&self, path: &Path) -> bool {
-        let allow_js = self.compiler_options.allow_js.is_some_and(|b| b);
-        path.extension()
-            .and_then(|ext| ext.to_str())
-            .is_none_or(|ext| !allow_js && matches!(ext, "js" | "jsx" | "mjs" | "cjs"))
     }
 }
 

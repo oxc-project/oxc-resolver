@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "types": [],
+    "paths": {
+      "@/*": [
+        "./shared/*"
+      ]
+    }
+  },
+  "include": [
+    "src/**",
+    "lib/**/../lib",
+    "tools/*.{ts,tsx}"
+  ]
+}

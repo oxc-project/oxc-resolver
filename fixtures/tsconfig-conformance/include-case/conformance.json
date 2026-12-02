@@ -4,12 +4,6 @@
     {
       "importer": "src/b.ts",
       "specifier": "@/a",
-      "todo": {
-        "auto-strict": {
-          "reason": "include patterns are always matched case-sensitively",
-          "when": "case-insensitive-fs"
-        }
-      },
       "deviation": {
         "auto": {
           "resolved": "src/a.ts",

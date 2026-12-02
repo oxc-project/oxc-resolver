@@ -1,0 +1,19 @@
+{
+  "description": "`files` lists the files of a project by name. A file beside them that is not listed is not in the project.",
+  "checks": [
+    {
+      "importer": "src/main.ts",
+      "specifier": "@/a"
+    },
+    {
+      "importer": "src/other.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "shared/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    }
+  ]
+}

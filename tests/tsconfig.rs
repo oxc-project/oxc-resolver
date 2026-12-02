@@ -1,6 +1,9 @@
 //! Tsconfig tests: auto discovery of the tsconfig that owns an importer.
 
-use std::{env, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 use oxc_resolver::{
     ResolveError, ResolveOptions, Resolver, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
@@ -353,4 +356,119 @@ fn file_typescript_does_not_compile_gets_the_project_around_it() {
         let resolved = strict_resolver().resolve_file(&importer, "@/a").map(|r| r.full_path());
         assert_eq!(resolved, Err(ResolveError::NotFound("@/a".into())), "{importer:?} strict");
     }
+}
+
+/// `include` and `exclude` list the files TypeScript lists. Each case is a file of a conformance
+/// scenario and what its import resolves to with strict discovery, where a file that the
+/// tsconfig does not list has no tsconfig and so no `paths`.
+#[test]
+fn include_and_exclude_follow_typescript() {
+    #[rustfmt::skip]
+    let cases = [
+        // Wildcards skip directories and files starting with a dot.
+        ("hidden-directory-default-include", ".storybook/main.ts", "@/a", None),
+        ("hidden-directory-default-include", ".hidden.ts", "@/a", None),
+        ("hidden-directory-glob-include", ".test/fails.ts", "~/src/works", None),
+        // `include: [".storybook/**/*"]` names the directory.
+        ("hidden-directory-named-include", ".storybook/main.ts", "@/a", Some("src/a.ts")),
+        ("hidden-directory-named-include", ".storybook/.generated/gen.ts", "@/a", None),
+        // `include: [".config"]` names a file: a name with a dot is not taken for a directory.
+        ("hidden-directory-named-include", ".config/tool.ts", "@/a", None),
+        // Wildcards skip package directories.
+        ("package-directories", "bower_components/widget/index.ts", "@/a", None),
+        ("package-directories", "jspm_packages/widget/index.ts", "@/a", None),
+        // Wildcards skip `.min.js` files, unless the pattern names `.min.js`.
+        ("min-js-excluded", "src/lib.min.js", "@/a", None),
+        ("min-js-excluded", "vendor/lib.min.js", "@/a", Some("src/a.ts")),
+        // `exclude` covers everything below what it matches.
+        ("exclude-directory-and-glob", "src/v1.0/old.ts", "@/a", None),
+        ("exclude-directory-and-glob", "src/x/__tests__/deep/t.ts", "@/a", None),
+        // Without `exclude`, `outDir` and `declarationDir` are excluded.
+        ("out-dir-default-exclude", "dist/gen.ts", "@/a", None),
+        ("out-dir-inherited", "dist/gen.ts", "@/a", None),
+        ("out-dir-inherited", "types/gen.ts", "@/a", None),
+        ("out-dir-inherited", "src/b.ts", "@/a", Some("src/a.ts")),
+        ("exclude-empty-keeps-out-dir", "dist/gen.ts", "@/a", Some("src/a.ts")),
+        // `src/**`, `lib/**/../lib` and `tools/*.{ts,tsx}` list nothing.
+        ("include-specs-that-match-nothing", "src/b.ts", "@/a", None),
+        ("include-specs-that-match-nothing", "lib/b.ts", "@/a", None),
+        ("include-specs-that-match-nothing", "tools/b.ts", "@/a", None),
+    ];
+    for (scenario, importer, specifier, expected) in cases {
+        let dir = conformance_fixture(scenario);
+        let importer = dir.join(importer);
+
+        let resolved = strict_resolver().resolve_file(&importer, specifier).map(|r| r.full_path());
+        let expected = expected
+            .map(|path| dir.join(path))
+            .ok_or_else(|| ResolveError::NotFound(specifier.into()));
+        assert_eq!(resolved, expected, "{importer:?}");
+
+        // By default each of these files has the tsconfig, as the nearest one.
+        let resolved = resolver().resolve_file(&importer, specifier);
+        assert!(resolved.is_ok(), "{importer:?} by default");
+    }
+}
+
+/// A file may be given with a `.` or a `..` in its path, or with a separator too many. It is
+/// the file that `files` and `include` list under its plain path.
+#[test]
+fn importer_path_is_normalized() {
+    #[rustfmt::skip]
+    let cases = [
+        // `files: ["src/main.ts"]`
+        ("files-list", ["src/main.ts", "src/./main.ts", "./src/main.ts", "src//main.ts", "shared/../src/main.ts"], "shared/a.ts"),
+        // No `include`, which is `**/*`.
+        ("out-dir-inherited", ["src/b.ts", "src/./b.ts", "./src/b.ts", "src//b.ts", "dist/../src/b.ts"], "src/a.ts"),
+    ];
+    for (scenario, importers, expected) in cases {
+        let dir = conformance_fixture(scenario);
+        for importer in importers {
+            let path =
+                strict_resolver().resolve_file(dir.join(importer), "@/a").map(|r| r.full_path());
+            assert_eq!(path, Ok(dir.join(expected)), "{scenario} {importer}");
+        }
+    }
+}
+
+/// A path may begin with two separators: on Windows a path on a network share does, and so
+/// does a canonicalized path (`\\?\C:\project`). The `include` of its tsconfig, which begins
+/// the same way, still lists it.
+#[test]
+fn importer_path_with_a_network_root() {
+    let dir = conformance_fixture("out-dir-inherited");
+    let assert_resolved = |dir: &Path| {
+        let path = strict_resolver().resolve_file(dir.join("src").join("b.ts"), "@/a");
+        let path = path.map(|r| r.full_path());
+        assert!(path.as_ref().is_ok_and(|path| path.ends_with("src/a.ts")), "{dir:?} {path:?}");
+    };
+
+    // `\\?\C:\…` on Windows.
+    assert_resolved(&fs::canonicalize(&dir).unwrap());
+
+    // Elsewhere, `//home` is `/home`.
+    #[cfg(not(windows))]
+    assert_resolved(Path::new(&format!("/{}", dir.display())));
+}
+
+/// A configured tsconfig may be given as a path relative to the working directory. Its
+/// `include`, and that of the tsconfigs it references, still match the importing files, whose
+/// paths are absolute.
+#[test]
+fn manual_tsconfig_given_as_a_relative_path() {
+    let scenario = "fixtures/tsconfig-conformance/references-nested";
+    let dir = env::current_dir().unwrap().join(scenario);
+    let resolver = Resolver::new(ResolveOptions {
+        extensions: vec![".ts".into()],
+        tsconfig: Some(TsconfigDiscovery::Manual(TsconfigOptions {
+            config_file: PathBuf::from(scenario).join("tsconfig.json"),
+            references: TsconfigReferences::Auto,
+        })),
+        ..ResolveOptions::default()
+    });
+
+    // `tsconfig.leaf.json`, two references away, lists the importer and has the `paths`.
+    // The result is relative to the working directory, as the tsconfig is.
+    let path = resolver.resolve_file(dir.join("src/main.ts"), "@owner").unwrap().full_path();
+    assert_eq!(env::current_dir().unwrap().join(path), dir.join("owner/leaf.ts"));
 }

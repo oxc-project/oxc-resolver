@@ -1,0 +1,35 @@
+{
+  "description": "An `include` entry that ends in `**`, one with a `..` after a `**`, and one with braces, which are not a wildcard, list no file.",
+  "checks": [
+    {
+      "importer": "src/b.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "shared/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    },
+    {
+      "importer": "lib/b.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "shared/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    },
+    {
+      "importer": "tools/b.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "shared/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    }
+  ]
+}

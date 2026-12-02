@@ -1,0 +1,9 @@
+{
+  "description": "`outDir` is only excluded when the tsconfig has no `exclude`. An empty `exclude` is one.",
+  "checks": [
+    {
+      "importer": "dist/gen.ts",
+      "specifier": "@/a"
+    }
+  ]
+}

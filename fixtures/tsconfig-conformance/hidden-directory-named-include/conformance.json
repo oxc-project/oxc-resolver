@@ -1,0 +1,29 @@
+{
+  "description": "A directory starting with a dot is included when `include` names it, as `.storybook/**/*`. Wildcards still skip the hidden directories below it. Named as `.config`, it is taken for a file, as any name with a dot in it.",
+  "checks": [
+    {
+      "importer": ".storybook/main.ts",
+      "specifier": "@/a"
+    },
+    {
+      "importer": ".storybook/.generated/gen.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    },
+    {
+      "importer": ".config/tool.ts",
+      "specifier": "@/a",
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
+    }
+  ]
+}
