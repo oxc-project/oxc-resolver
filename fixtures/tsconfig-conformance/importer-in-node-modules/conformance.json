@@ -1,9 +1,18 @@
 {
-  "description": "A file inside node_modules is in no configured project.",
+  "description": "A file inside node_modules is in no configured project. In the program of a project that imports it, TypeScript resolves its imports with the options of that project (#760).",
   "checks": [
     {
       "importer": "node_modules/dep/index.d.ts",
       "specifier": "@/a"
+    },
+    {
+      "importer": "node_modules/dep/index.d.ts",
+      "specifier": "@/a",
+      "program": "tsconfig.json",
+      "deviation": {
+        "resolved": null,
+        "reason": "a file inside node_modules gets no tsconfig, also when a project imports it (#760)"
+      }
     }
   ]
 }

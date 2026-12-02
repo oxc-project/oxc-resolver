@@ -52,6 +52,14 @@
     {
       "importer": "no-empty-suffix/src/main.ts",
       "specifier": "./suffixed"
+    },
+    {
+      "importer": "no-empty-suffix/src/main.ts",
+      "specifier": "./style.css",
+      "deviation": {
+        "resolved": "no-empty-suffix/src/style.css",
+        "reason": "a file TypeScript does not resolve is found by its own name, whatever the suffixes are"
+      }
     }
   ]
 }

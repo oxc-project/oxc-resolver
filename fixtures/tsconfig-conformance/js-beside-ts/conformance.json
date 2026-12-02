@@ -1,0 +1,17 @@
+{
+  "description": "TypeScript leaves a `.js` file out of a project when a `.ts` file of the same name is beside it.",
+  "checks": [
+    {
+      "importer": "src/a.ts",
+      "specifier": "@/b"
+    },
+    {
+      "importer": "src/a.js",
+      "specifier": "@/b",
+      "deviation": {
+        "resolved": "src/b.ts",
+        "reason": "a JavaScript file stays in the project when a TypeScript file of the same name is beside it; knowing that takes a directory listing"
+      }
+    }
+  ]
+}
