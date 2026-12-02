@@ -626,29 +626,33 @@ impl ResolverImpl {
             cached_path.parent(&self.cache).unwrap_or_else(|| cached_path.clone())
         };
         let candidate = containing_directory.normalize_with(specifier, &self.cache);
-        let mut matched_root_dir: Option<PathBuf> = None;
-        for root_dir in root_dirs {
-            let is_longest_matching_prefix = candidate.path().starts_with(root_dir)
-                && matched_root_dir
-                    .as_ref()
-                    .is_none_or(|prefix| prefix.as_os_str().len() < root_dir.as_os_str().len());
-            if is_longest_matching_prefix {
-                matched_root_dir.replace(root_dir.clone());
-            }
-        }
-        let Some(matched_root_dir) = matched_root_dir else {
-            return Ok(None);
-        };
+        let (candidate, matched_root_dir) =
+            if let Some(root_dir) = longest_matching_root_dir(root_dirs, &candidate) {
+                (candidate, root_dir)
+            } else {
+                // `rootDirs` are anchored at the real directory of the tsconfig that declares
+                // them, so an importer below a symlinked directory matches them under its real
+                // directory.
+                let Ok(real_directory) = self.cache.canonicalize(&containing_directory) else {
+                    return Ok(None);
+                };
+                let candidate =
+                    self.cache.value(&real_directory).normalize_with(specifier, &self.cache);
+                let Some(root_dir) = longest_matching_root_dir(root_dirs, &candidate) else {
+                    return Ok(None);
+                };
+                (candidate, root_dir)
+            };
         if let Some(p) = self.load_as_file_or_directory(&candidate, ".", Some(tsconfig), ctx)? {
             return Ok(Some(p));
         }
         // Defensive: This should never fail because we already verified the prefix match,
         // but we handle it gracefully in case of unexpected path normalization edge cases.
-        let Ok(suffix) = candidate.path().strip_prefix(&matched_root_dir) else {
+        let Ok(suffix) = candidate.path().strip_prefix(matched_root_dir) else {
             return Ok(None);
         };
         for root_dir in root_dirs {
-            if *root_dir == matched_root_dir {
+            if root_dir == matched_root_dir {
                 continue;
             }
             let candidate = root_dir.normalize_with(suffix);
@@ -780,6 +784,18 @@ impl ResolverImpl {
         }
         path.to_path_buf()
     }
+}
+
+/// The longest of `root_dirs` that `candidate` is below.
+fn longest_matching_root_dir<'a>(
+    root_dirs: &'a [PathBuf],
+    candidate: &CachedPath,
+) -> Option<&'a Path> {
+    root_dirs
+        .iter()
+        .filter(|root_dir| candidate.path().starts_with(root_dir))
+        .max_by_key(|root_dir| root_dir.as_os_str().len())
+        .map(PathBuf::as_path)
 }
 
 /// `path` without its `.` and `..` components and its repeated separators, when it has any.
