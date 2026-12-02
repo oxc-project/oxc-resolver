@@ -4,6 +4,9 @@
     {
       "importer": "dist/gen.ts",
       "specifier": "@/a",
+      "todo": {
+        "auto-strict": "#1324: `outDir` is not excluded by default"
+      },
       "deviation": {
         "auto": {
           "resolved": "src/a.ts",

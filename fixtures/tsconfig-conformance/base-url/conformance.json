@@ -5,20 +5,16 @@
       "importer": "src/b.ts",
       "specifier": "@/a",
       "deviation": {
-        "auto": {
-          "resolved": "src/a.ts",
-          "reason": "baseUrl is still supported"
-        }
+        "resolved": "src/a.ts",
+        "reason": "baseUrl is still supported"
       }
     },
     {
       "importer": "src/b.ts",
       "specifier": "a",
       "deviation": {
-        "auto": {
-          "resolved": "src/a.ts",
-          "reason": "baseUrl is still supported"
-        }
+        "resolved": "src/a.ts",
+        "reason": "baseUrl is still supported"
       }
     }
   ]

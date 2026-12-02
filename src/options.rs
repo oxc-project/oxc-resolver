@@ -559,9 +559,29 @@ impl std::fmt::Debug for Restriction {
     }
 }
 
+/// How the tsconfig of an importing file is found, for [ResolveOptions::tsconfig].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TsconfigDiscovery {
+    /// Find the tsconfig of each importing file, starting from the `tsconfig.json` nearest to
+    /// it. This works with [crate::ResolverImpl::resolve_file], which knows the importing file.
+    ///
+    /// The tsconfig is the one that lists the file through `files`, `include` and `exclude`,
+    /// searched the way TypeScript does, see [crate::ResolverImpl::find_tsconfig].
+    ///
+    /// TypeScript also puts a file in a project when a file of the project imports it, which a
+    /// resolver cannot know. So a file that no tsconfig lists is not left without one: it gets
+    /// the nearest `tsconfig.json`, or a tsconfig that one references when it would list the
+    /// file if it were a file TypeScript compiles. That is how `src/App.vue` gets
+    /// `tsconfig.app.json` with `"include": ["src"]` rather than the `tsconfig.json` that only
+    /// references it.
     Auto,
+    /// Like [TsconfigDiscovery::Auto], except that a file no tsconfig lists has no tsconfig.
+    ///
+    /// This is what TypeScript does with a file that nothing imports, and suits a tool that
+    /// treats every file as an entry point.
+    AutoStrict,
+    /// Use the given tsconfig for every importing file. With [TsconfigOptions::references],
+    /// a file that a referenced tsconfig lists gets that one.
     Manual(TsconfigOptions),
 }
 

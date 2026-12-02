@@ -5,9 +5,16 @@
       "importer": "src/b.ts",
       "specifier": "@/a",
       "todo": {
-        "auto": {
+        "auto-strict": {
           "reason": "include patterns are always matched case-sensitively",
           "when": "case-insensitive-fs"
+        }
+      },
+      "deviation": {
+        "auto": {
+          "resolved": "src/a.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project",
+          "when": "case-sensitive-fs"
         }
       }
     }

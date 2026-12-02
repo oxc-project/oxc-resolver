@@ -244,7 +244,8 @@ impl ResolverImpl {
     /// For CommonJS modules, it is the `__dirname` variable that contains the absolute path to the folder containing current module.
     /// For ECMAScript modules, it is the value of `import.meta.url`.
     ///
-    /// NOTE: [TsconfigDiscovery::Auto] does not work for this API, use [ResolverImpl::resolve_file] instead.
+    /// NOTE: [TsconfigDiscovery::Auto] and [TsconfigDiscovery::AutoStrict] do not work for this
+    /// API, use [ResolverImpl::resolve_file] instead.
     ///
     /// # Errors
     ///
@@ -262,7 +263,7 @@ impl ResolverImpl {
 
     /// Resolve `specifier` for an absolute path to a file.
     ///
-    /// NOTE: [TsconfigDiscovery::Auto] only work for this API.
+    /// NOTE: [TsconfigDiscovery::Auto] and [TsconfigDiscovery::AutoStrict] only work for this API.
     ///
     /// # Errors
     ///

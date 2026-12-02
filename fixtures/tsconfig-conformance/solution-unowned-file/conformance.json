@@ -1,9 +1,15 @@
 {
-  "description": "A file no referenced project contains is in no project (#1345).",
+  "description": "A file no referenced project contains is in no project. The default mode gives it the nearest tsconfig (#1345).",
   "checks": [
     {
       "importer": "stories/story.ts",
-      "specifier": "@app/util"
+      "specifier": "@app/util",
+      "deviation": {
+        "auto": {
+          "resolved": "src/libs/util.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
     }
   ]
 }

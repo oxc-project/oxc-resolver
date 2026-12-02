@@ -132,8 +132,8 @@ impl ResolverImpl {
     ///
     /// If the `path` is inside `node_modules`, this function always returns `None`.
     ///
-    /// With [TsconfigDiscovery::Auto], the tsconfig is found the way TypeScript finds the
-    /// project of a file that is open in an editor:
+    /// With [TsconfigDiscovery::Auto] and [TsconfigDiscovery::AutoStrict], the tsconfig is
+    /// found the way TypeScript finds the project of a file that is open in an editor:
     ///
     /// 1. Take the nearest `tsconfig.json` in the directory of `path` or above it.
     /// 2. Search it and the tsconfigs it references, nearest first, for one that lists `path`
@@ -141,10 +141,19 @@ impl ResolverImpl {
     ///    lists it too. That tsconfig is the result.
     /// 3. Otherwise repeat step 2 with the next `tsconfig.json` further up.
     /// 4. When no directory is left, the result is a tsconfig that lists `path` together with
-    ///    one it references, if the search met one, and `None` otherwise.
+    ///    one it references, if the search met one.
     ///
-    /// With [TsconfigDiscovery::Manual], step 2 is run on the configured tsconfig, which is the
-    /// result when the search finds nothing.
+    /// Otherwise no tsconfig lists `path`, and the result is `None` with
+    /// [TsconfigDiscovery::AutoStrict]. With [TsconfigDiscovery::Auto] it is
+    ///
+    /// 5. what step 2 finds in the `tsconfig.json` of step 1 when it looks for a tsconfig that
+    ///    would list `path` if it were a file TypeScript compiles, that is, one that turns
+    ///    `path` down only for its extension (`src/App.vue` with `"include": ["src"]`, or a
+    ///    `.js` file without `allowJs`);
+    /// 6. the `tsconfig.json` of step 1, and `None` only when there is none.
+    ///
+    /// With [TsconfigDiscovery::Manual], steps 2 and 4 are run on the configured tsconfig, which
+    /// is the result when the search finds nothing.
     ///
     /// A tsconfig that cannot be read is skipped. So is one that cannot be parsed when a
     /// tsconfig nearer to `path` was found. What a tsconfig `extends` or references and cannot
@@ -199,28 +208,36 @@ impl ResolverImpl {
     ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
         match &self.options.tsconfig {
             None => Ok(None),
-            Some(TsconfigDiscovery::Auto) => self.find_tsconfig_auto(cached_path),
+            Some(TsconfigDiscovery::Auto) => {
+                self.find_tsconfig_auto(cached_path, /* strict */ false)
+            }
+            Some(TsconfigDiscovery::AutoStrict) => {
+                self.find_tsconfig_auto(cached_path, /* strict */ true)
+            }
             Some(TsconfigDiscovery::Manual(o)) => {
                 let Some(tsconfig) = self.find_tsconfig_manual(o)? else { return Ok(None) };
                 // The file may belong to a project that the configured tsconfig references.
                 let load = |path: &Path| self.resolve_tsconfig(path).ok();
-                let mut search = OwnerSearch::new(cached_path.path(), &load);
+                let mut search =
+                    OwnerSearch::new(cached_path.path(), /* relaxed */ false, &load);
                 let owner = search.search(&tsconfig).or_else(|| search.into_fallback());
                 Ok(Some(owner.unwrap_or(tsconfig)))
             }
         }
     }
 
+    /// See [Self::find_tsconfig]. `strict` is [TsconfigDiscovery::AutoStrict].
     fn find_tsconfig_auto(
         &self,
         cached_path: &CachedPath,
+        strict: bool,
     ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
         let mut ctx = Ctx::default();
         let mut cache_value = Some(cached_path.clone());
         let load = |path: &Path| self.resolve_tsconfig(path).ok();
-        let mut search = OwnerSearch::new(cached_path.path(), &load);
-        // Whether a tsconfig nearer to the file than the current directory has been loaded.
-        let mut found_nearer = false;
+        let mut search = OwnerSearch::new(cached_path.path(), /* relaxed */ !strict, &load);
+        // The tsconfig nearest to the file.
+        let mut nearest: Option<Arc<TsConfig>> = None;
         while let Some(cv) = cache_value {
             let tsconfig = cv.tsconfig.get_or_try_init(|| {
                 let tsconfig_path = cv.path.join("tsconfig.json");
@@ -248,21 +265,25 @@ impl ResolverImpl {
                     if let Some(owner) = search.search(tsconfig) {
                         return Ok(Some(owner));
                     }
-                    found_nearer = true;
+                    if nearest.is_none() {
+                        nearest = Some(Arc::clone(tsconfig));
+                    }
                 }
                 Ok(None) => {}
                 // The file has a usable tsconfig nearer to it. One further up that cannot be
                 // loaded (in a home directory, say) is not this file's problem.
-                Err(_) if found_nearer => {}
+                Err(_) if nearest.is_some() => {}
                 Err(error) => return Err(error),
             }
             cache_value = cv.parent(&self.cache);
         }
         // No tsconfig owns the file by itself. Without one that shares it with a tsconfig it
         // references, both `tsserver` and `typescript-go` leave such a file in an inferred
-        // project (no `paths`/`baseUrl`), rather than applying an unrelated ancestor's
-        // `compilerOptions`, so return `None`.
-        Ok(search.into_fallback())
+        // project (no `paths`/`baseUrl`), unless a file of some project imports it. Which is
+        // not known here, so the file is taken to be imported from the project around it,
+        // except in strict mode.
+        let fallback = search.into_fallback();
+        if strict { Ok(fallback) } else { Ok(fallback.or(nearest)) }
     }
 
     /// The manually configured tsconfig ([`TsconfigDiscovery::Manual`]); `Auto` discovery is
@@ -315,7 +336,9 @@ impl ResolverImpl {
         let path = path.as_ref();
         let references = match &self.options.tsconfig {
             Some(TsconfigDiscovery::Manual(o)) => o.references,
-            Some(TsconfigDiscovery::Auto) => TsconfigReferences::Auto,
+            Some(TsconfigDiscovery::Auto | TsconfigDiscovery::AutoStrict) => {
+                TsconfigReferences::Auto
+            }
             None => TsconfigReferences::Disabled,
         };
         self.load_tsconfig(true, path, references, &mut TsconfigResolveContext::default())
@@ -476,7 +499,9 @@ impl ResolverImpl {
         let paths = match &self.options.tsconfig {
             // Do not resolve against project references because its already resolved during
             // initialization phase.
-            Some(TsconfigDiscovery::Auto) => tsconfig.resolve_path_alias(specifier),
+            Some(TsconfigDiscovery::Auto | TsconfigDiscovery::AutoStrict) => {
+                tsconfig.resolve_path_alias(specifier)
+            }
             Some(TsconfigDiscovery::Manual(o))
                 if matches!(o.references, TsconfigReferences::Disabled) =>
             {

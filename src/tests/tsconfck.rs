@@ -107,11 +107,19 @@ fn part_of_solution() {
     }
 
     // `src/bar.ts` is excluded from the only referenced project
-    // (`tsconfig.foo.json` lists `files: ["src/foo.ts"]`) and owned by no other,
-    // so discovery finds no config for it — matching `tsserver` / `typescript-go`,
-    // which leave such a file in an inferred project rather than the solution root.
+    // (`tsconfig.foo.json` lists `files: ["src/foo.ts"]`) and owned by no other.
+    // `tsserver` / `typescript-go` leave such a file in an inferred project, unless a file of
+    // some project imports it. Strict discovery finds no config for it. The default takes it
+    // to be imported and gives it the nearest config, the solution root.
     let unowned = root.join("referenced-files").join("src/bar.ts");
-    assert!(resolver.find_tsconfig(unowned).unwrap().is_none());
+    let tsconfig = resolver.find_tsconfig(&unowned).unwrap().unwrap();
+    assert_eq!(tsconfig.path, root.join("referenced-files").join("tsconfig.json"));
+
+    let strict = Resolver::new(ResolveOptions {
+        tsconfig: Some(TsconfigDiscovery::AutoStrict),
+        ..ResolveOptions::default()
+    });
+    assert!(strict.find_tsconfig(unowned).unwrap().is_none());
 }
 
 // https://github.com/dominikg/tsconfck/blob/main/packages/tsconfck/tests/find.js

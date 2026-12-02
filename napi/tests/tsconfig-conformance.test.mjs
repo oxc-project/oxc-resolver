@@ -3,8 +3,8 @@
 // Every directory under `fixtures/tsconfig-conformance/` is a scenario: a small project plus a
 // `conformance.json` listing imports to check. For each import this file asks TypeScript (see
 // `tsconfig-conformance-oracle.mjs`) which tsconfig the importing file belongs to and what the
-// specifier resolves to there, then requires `resolveFileSync` to give the same answer. Nothing
-// here states what the right answer is; TypeScript does, at run time.
+// specifier resolves to there, then requires `resolveFileSync` to give the same answer in every
+// discovery mode. Nothing here states what the right answer is; TypeScript does, at run time.
 //
 // `conformance.json`:
 //
@@ -15,17 +15,20 @@
 //       "specifier": "@/a",
 //       "program": "tsconfig.json",       // optional: use this project instead of asking
 //                                         // TypeScript's project service for the owner
-//       "todo": { "auto": "#1234" },      // known divergence that is going to be fixed
+//       "todo": "#1234",                  // known divergence that is going to be fixed
 //       "deviation": {                    // divergence that is kept on purpose
-//         "auto": { "resolved": "src/a.ts", "reason": "…" }
+//         "resolved": "src/a.ts", "reason": "…"
 //       }
 //     }]
 //   }
 //
-// `todo` and `deviation` are keyed by discovery mode and may carry
-// `"when": "case-insensitive-fs" | "case-sensitive-fs"`. A `todo` that starts to match
-// TypeScript fails the run, so the change that fixes it has to delete the mark. A `deviation`
-// pins what oxc-resolver returns instead and fails once TypeScript agrees with it.
+// A `todo` that starts to match TypeScript fails the run, so the change that fixes it has to
+// delete the mark. A `deviation` pins what oxc-resolver returns instead and fails once
+// TypeScript agrees with it.
+//
+// A mark applies to every discovery mode. To mark one mode, key it by the mode:
+// `"todo": { "auto-strict": "#1234" }`, `"deviation": { "auto": { "resolved": …, "reason": … } }`.
+// A mark may carry `"when": "case-insensitive-fs" | "case-sensitive-fs"`.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
@@ -39,8 +42,15 @@ import { ResolverFactory } from "../index.js";
 const testsDir = dirname(fileURLToPath(import.meta.url));
 const root = realpathSync.native(join(testsDir, "..", "..", "fixtures", "tsconfig-conformance"));
 
-/** Discovery modes under test, as passed to the `tsconfig` option. */
-const MODES = ["auto"];
+/**
+ * Discovery modes under test, as passed to the `tsconfig` option.
+ *
+ * `auto-strict` is the mode that does what TypeScript does. `auto` differs from it for a file
+ * no tsconfig lists: TypeScript has such a file in a project only when a file of the project
+ * imports it, which a resolver cannot know, so `auto` gives it the nearest tsconfig. Where
+ * TypeScript leaves the file in no project, that is a deviation of `auto`.
+ */
+const MODES = ["auto", "auto-strict"];
 
 /** What TypeScript resolves with in `bundler` mode, expressed as resolver options. */
 const OPTIONS = {
@@ -99,7 +109,9 @@ function resolve(resolver, directory, check) {
 
 /** The `todo` or `deviation` entry of `check` that applies to `mode` on this file system. */
 function annotation(check, kind, mode) {
-  const entry = check[kind]?.[mode];
+  const mark = check[kind];
+  // A string, or an object with a reason, is a mark for every mode.
+  const entry = typeof mark === "string" || mark?.reason !== undefined ? mark : mark?.[mode];
   if (entry === undefined) {
     return undefined;
   }

@@ -1,5 +1,5 @@
 {
-  "description": "A file the nearest config does not include belongs to a config further up that does.",
+  "description": "A file the nearest config does not include belongs to a config further up that does. A file TypeScript does not compile, which no config can include, stays with the nearest config in the default mode.",
   "checks": [
     {
       "importer": "app/src/index.ts",
@@ -8,6 +8,16 @@
     {
       "importer": "app/scripts/tool.ts",
       "specifier": "@owner"
+    },
+    {
+      "importer": "app/scripts/widget.svelte",
+      "specifier": "@owner",
+      "deviation": {
+        "auto": {
+          "resolved": "app/owner/app.ts",
+          "reason": "the default mode keeps the nearest tsconfig for a file TypeScript leaves in no project"
+        }
+      }
     }
   ]
 }
