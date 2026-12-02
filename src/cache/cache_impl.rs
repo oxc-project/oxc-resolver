@@ -416,7 +416,8 @@ impl Cache {
     ///
     /// <https://github.com/parcel-bundler/parcel/blob/4d27ec8b8bd1792f536811fef86e74a31fa0e704/crates/parcel-resolver/src/cache.rs#L232>
     pub(crate) fn canonicalize_impl(&self, path: &CachedPath) -> Result<CachedPath, ResolveError> {
-        // Each canonicalization chain gets its own visited set for circular symlink detection
+        // Each canonicalization chain gets its own set of the links it is following, for
+        // circular symlink detection. It stays empty, and unallocated, without links.
         let mut visited = StdHashSet::with_hasher(BuildHasherDefault::<IdentityHasher>::default());
 
         // canonicalize_with_visited now handles caching at every recursion level
@@ -441,11 +442,6 @@ impl Cache {
         // dropped the canonical entry: compute it again below.
         if let Some(canonical) = path.canonicalized.get().and_then(Weak::upgrade) {
             return Ok(CachedPath(canonical));
-        }
-
-        // Check for circular symlink by tracking visited paths in the current canonicalization chain
-        if !visited.insert(path.hash) {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "Circular symlink").into());
         }
 
         let res = path.parent(self).map_or_else(
@@ -486,33 +482,47 @@ impl Cache {
                 };
 
                 if path.link_metadata(self.fs()).is_some_and(|m| m.is_symlink) {
-                    match self.fs.read_link(normalized.path()) {
+                    // A circular chain of links comes back to a link that is being followed.
+                    // Only links are tracked: any other path leads to its parent alone, which
+                    // ends at the root, so a chain without an end follows some link twice.
+                    if !visited.insert(path.hash) {
+                        return Err(
+                            io::Error::new(io::ErrorKind::NotFound, "Circular symlink").into()
+                        );
+                    }
+                    let followed = match self.fs.read_link(normalized.path()) {
                         Ok(link) => {
                             if link.is_absolute() {
-                                return self.canonicalize_with_visited(
+                                Some(self.canonicalize_with_visited(
                                     &self.value(&link.normalize()),
                                     visited,
-                                );
+                                ))
                             } else if let Some(dir) = normalized.parent(self) {
                                 // Symlink is relative `../../foo.js`, use the path directory
                                 // to resolve this symlink.
-                                return self.canonicalize_with_visited(
+                                Some(self.canonicalize_with_visited(
                                     &dir.normalize_with(&link, self),
                                     visited,
+                                ))
+                            } else {
+                                debug_assert!(
+                                    false,
+                                    "Failed to get path parent for {}.",
+                                    normalized.path().display()
                                 );
+                                None
                             }
-                            debug_assert!(
-                                false,
-                                "Failed to get path parent for {}.",
-                                normalized.path().display()
-                            );
                         }
                         // The target has no path Node.js can consume, e.g. a Windows volume
                         // mount point (`\\?\Volume{GUID}\`) such as a Dev Drive mounted into a
                         // folder. Keep the link as an ordinary path component instead of
                         // following it, as documented on `ResolveOptions::symlinks`.
-                        Err(ResolveError::PathNotSupported(_)) => {}
-                        Err(err) => return Err(err),
+                        Err(ResolveError::PathNotSupported(_)) => None,
+                        Err(err) => Some(Err(err)),
+                    };
+                    visited.remove(&path.hash);
+                    if let Some(followed) = followed {
+                        return followed;
                     }
                 }
 
@@ -520,12 +530,9 @@ impl Cache {
             },
         )?;
 
-        // Cache the result before removing from visited set
-        // This ensures parent canonicalization results are cached and reused
+        // Cache the result at every level of the recursion, so that the canonical path of a
+        // directory is reused for everything else in it.
         let _ = path.canonicalized.set(Arc::downgrade(&res.0));
-
-        // Remove from visited set when unwinding the recursion
-        visited.remove(&path.hash);
         Ok(res)
     }
 }
