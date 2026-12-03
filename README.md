@@ -260,7 +260,7 @@ See [index.d.ts](https://github.com/oxc-project/oxc-resolver/blob/main/napi/inde
 | resolveToContext                      | false                     | Resolve to a context instead of a file                                                                                                                    |
 | preferRelative                        | false                     | Prefer to resolve module requests as relative request and fallback to resolving as module                                                                 |
 | preferAbsolute                        | false                     | Prefer to resolve server-relative urls as absolute paths before falling back to resolve in roots                                                          |
-| restrictions                          | []                        | A list of resolve restrictions                                                                                                                            |
+| restrictions                          | []                        | A list of resolve restrictions: a directory path the result must be inside, or a `RegExp` (`Restriction::Fn` in Rust) the result must match               |
 | roots                                 | []                        | A list of root paths                                                                                                                                      |
 | symlinks                              | true                      | Whether to resolve symlinks to their symlinked location                                                                                                   |
 | allowPackageExportsInDirectoryResolve | false                     | Allow `exports` field in `require('../directory')`. Not part of `enhanced-resolve`.                                                                       |
@@ -370,7 +370,7 @@ Test cases are located in `./src/tests`, fixtures are located in `./tests`
 - [ ] plugins.test.js
 - [ ] pnp.test.js
 - [x] resolve.test.js
-- [x] restrictions.test.js (partially done, regex is not supported yet)
+- [x] restrictions.test.js
 - [x] roots.test.js
 - [x] scoped-packages.test.js
 - [x] simple.test.js

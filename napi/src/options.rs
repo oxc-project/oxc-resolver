@@ -1,6 +1,6 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, ffi::CStr, path::PathBuf, ptr, sync::Arc};
 
-use napi::Either;
+use napi::{Either, Status, bindgen_prelude::FromNapiValue, check_status, sys};
 use napi_derive::napi;
 use regress::Regex;
 
@@ -10,7 +10,7 @@ use regress::Regex;
 ///
 /// See [webpack resolve](https://webpack.js.org/configuration/resolve/) for information and examples
 #[derive(Debug, Clone)]
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NapiResolveOptions {
     /// Discover tsconfig automatically or use the specified tsconfig.json path.
     ///
@@ -133,8 +133,18 @@ pub struct NapiResolveOptions {
 
     /// A list of resolve restrictions to restrict the paths that a request can be resolved on.
     ///
+    /// Each entry is one of
+    /// * a string: the resolved path must be inside this directory.
+    /// * a `RegExp`: the resolved path must match it. The `i`, `m`, `s`, `u` and `v` flags are
+    ///   honoured; `g` and `y` are ignored.
+    /// * a `Restriction` object: `{ path }` or `{ regex }`, where `regex` is the source of a
+    ///   regular expression without flags.
+    ///
+    /// A path is allowed when it passes every restriction.
+    ///
     /// Default `[]`
-    pub restrictions: Option<Vec<Restriction>>,
+    #[napi(ts_type = "Array<string | RegExp | Restriction>")]
+    pub restrictions: Option<Vec<RestrictionEntry>>,
 
     /// A list of directories where requests of server-relative URLs (starting with '/') are resolved.
     /// On non-Windows systems these requests are resolved as an absolute path first.
@@ -204,8 +214,8 @@ pub enum EnforceExtension {
     Disabled,
 }
 
-/// Alias Value for [ResolveOptions::alias] and [ResolveOptions::fallback].
-/// Use struct because napi don't support structured union now
+/// Restriction object for [NapiResolveOptions::restrictions].
+/// Specify exactly one of `path` and `regex`.
 #[napi(object)]
 #[derive(Debug, Clone)]
 pub struct Restriction {
@@ -232,19 +242,105 @@ pub struct TsconfigOptions {
     pub references: Option<String>,
 }
 
+/// An entry of [NapiResolveOptions::restrictions]: a path string, a `RegExp` or a [Restriction].
+#[derive(Debug, Clone)]
+pub enum RestrictionEntry {
+    Path(String),
+    Regex { source: String, flags: String },
+    Object(Restriction),
+}
+
+impl RestrictionEntry {
+    /// Whether `value` is an instance of the global `RegExp`.
+    unsafe fn is_regexp(env: sys::napi_env, value: sys::napi_value) -> napi::Result<bool> {
+        unsafe {
+            let mut global = ptr::null_mut();
+            check_status!(sys::napi_get_global(env, &raw mut global))?;
+            let mut constructor = ptr::null_mut();
+            check_status!(sys::napi_get_named_property(
+                env,
+                global,
+                c"RegExp".as_ptr(),
+                &raw mut constructor
+            ))?;
+            let mut result = false;
+            check_status!(sys::napi_instanceof(env, value, constructor, &raw mut result))?;
+            Ok(result)
+        }
+    }
+
+    unsafe fn get_string_property(
+        env: sys::napi_env,
+        object: sys::napi_value,
+        name: &CStr,
+    ) -> napi::Result<String> {
+        unsafe {
+            let mut value = ptr::null_mut();
+            check_status!(sys::napi_get_named_property(
+                env,
+                object,
+                name.as_ptr(),
+                &raw mut value
+            ))?;
+            String::from_napi_value(env, value)
+        }
+    }
+}
+
+impl FromNapiValue for RestrictionEntry {
+    unsafe fn from_napi_value(env: sys::napi_env, napi_val: sys::napi_value) -> napi::Result<Self> {
+        unsafe {
+            let mut value_type = 0;
+            check_status!(sys::napi_typeof(env, napi_val, &raw mut value_type))?;
+            match value_type {
+                sys::ValueType::napi_string => {
+                    Ok(Self::Path(String::from_napi_value(env, napi_val)?))
+                }
+                sys::ValueType::napi_object if Self::is_regexp(env, napi_val)? => Ok(Self::Regex {
+                    source: Self::get_string_property(env, napi_val, c"source")?,
+                    flags: Self::get_string_property(env, napi_val, c"flags")?,
+                }),
+                sys::ValueType::napi_object => {
+                    Ok(Self::Object(Restriction::from_napi_value(env, napi_val)?))
+                }
+                _ => Err(napi::Error::new(
+                    Status::InvalidArg,
+                    "A restriction must be a string, a RegExp, or an object with `path` or `regex`",
+                )),
+            }
+        }
+    }
+}
+
+fn regex_restriction(re: Regex) -> oxc_resolver::Restriction {
+    oxc_resolver::Restriction::Fn(Arc::new(move |path| re.find(&path.to_string_lossy()).is_some()))
+}
+
+impl TryFrom<RestrictionEntry> for oxc_resolver::Restriction {
+    type Error = napi::Error;
+
+    fn try_from(val: RestrictionEntry) -> napi::Result<Self> {
+        match val {
+            RestrictionEntry::Path(path) => Ok(Self::Path(PathBuf::from(path))),
+            RestrictionEntry::Regex { source, flags } => {
+                Regex::with_flags(&source, flags.as_str()).map(regex_restriction).map_err(|e| {
+                    napi::Error::from_reason(format!("Invalid regex /{source}/{flags}: {e}"))
+                })
+            }
+            RestrictionEntry::Object(restriction) => restriction.try_into(),
+        }
+    }
+}
+
 impl TryFrom<Restriction> for oxc_resolver::Restriction {
     type Error = napi::Error;
 
     fn try_from(val: Restriction) -> napi::Result<Self> {
         match (val.path, val.regex) {
             (None, None) => Err(napi::Error::from_reason("Should specify path or regex")),
-            (None, Some(regex)) => {
-                let re = Regex::new(&regex)
-                    .map_err(|e| napi::Error::from_reason(format!("Invalid regex: {e}")))?;
-                Ok(oxc_resolver::Restriction::Fn(Arc::new(move |path| {
-                    re.find(path.to_str().unwrap_or_default()).is_some()
-                })))
-            }
+            (None, Some(regex)) => Regex::new(&regex)
+                .map(regex_restriction)
+                .map_err(|e| napi::Error::from_reason(format!("Invalid regex: {e}"))),
             (Some(path), None) => Ok(oxc_resolver::Restriction::Path(PathBuf::from(path))),
             (Some(_), Some(_)) => Err(napi::Error::from_reason(
                 "Restriction can't be path and regex at the same time",
