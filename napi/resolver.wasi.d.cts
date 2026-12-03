@@ -223,11 +223,12 @@ export interface NapiResolveOptions {
    */
   preferAbsolute?: boolean
   /**
-   * A list of resolve restrictions to restrict the paths that a request can be resolved on.
+   * A list of resolve restrictions to restrict the paths that a request can be resolved on:
+   * directory paths or `RegExp`s.
    *
    * Default `[]`
    */
-  restrictions?: Array<Restriction>
+  restrictions?: Array<string | RegExp | Restriction>
   /**
    * A list of directories where requests of server-relative URLs (starting with '/') are resolved.
    * On non-Windows systems these requests are resolved as an absolute path first.
@@ -314,8 +315,8 @@ export interface ResolveResult {
 }
 
 /**
- * Alias Value for [ResolveOptions::alias] and [ResolveOptions::fallback].
- * Use struct because napi don't support structured union now
+ * Restriction object for [NapiResolveOptions::restrictions].
+ * Specify exactly one of `path` and `regex`.
  */
 export interface Restriction {
   path?: string
