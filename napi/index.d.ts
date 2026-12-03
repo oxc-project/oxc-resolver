@@ -290,6 +290,7 @@ export interface NapiResolveOptions {
    *   e.g. `*` and `>=3.1` match, `<=5.6` doesn't.
    * * a TypeScript version such as `'6.0.3'`: match version ranges against it,
    *   the same as `ts.resolveModuleName` running on that version.
+   *   A string that is not a version matches no range.
    * * `false`: ignore the `typesVersions` field.
    *
    * Unless it is `false`, versioned types conditions such as `types@>=5.2` in

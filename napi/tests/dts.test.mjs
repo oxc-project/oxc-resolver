@@ -32,6 +32,8 @@ test("typesVersions option", () => {
   assert.equal(resolve("latest"), "index.d.ts");
   assert.equal(resolve("5.7.2"), "ts5.7/index.d.ts");
   assert.equal(resolve("6.0.3"), "index.d.ts");
+  // A string that is not a version matches no range.
+  assert.equal(resolve("next"), "index.d.ts");
 });
 
 test("versioned types condition", () => {

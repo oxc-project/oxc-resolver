@@ -501,13 +501,13 @@ impl TsConfig {
         &self.diagnostics
     }
 
-    /// Sets the tsconfigs this tsconfig references: those that were loaded, and the files of
-    /// those left out because they lead back to a tsconfig this one was reached from.
     /// `customConditions` and `moduleSuffixes`, when this tsconfig has either.
     pub(crate) fn module_options(&self) -> Option<&Arc<TsconfigModuleOptions>> {
         self.module_options.as_ref()
     }
 
+    /// Sets the tsconfigs this tsconfig references: those that were loaded, and the files of
+    /// those left out because they lead back to a tsconfig this one was reached from.
     pub(crate) fn set_references(&mut self, resolved: Vec<Arc<Self>>, cut: Vec<PathBuf>) {
         self.in_reference_cycle =
             !cut.is_empty() || resolved.iter().any(|tsconfig| tsconfig.in_reference_cycle);

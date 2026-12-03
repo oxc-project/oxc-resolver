@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assert, test } from "vite-plus/test";
+import { assert, expect, test } from "vite-plus/test";
 
 import { ResolverFactory } from "../index.js";
 
@@ -35,6 +35,15 @@ test("asynchronously uses an explicit tsconfig", async () => {
     join(fixturesDir, "cases", "extends-chain", "intermediate-tsconfig.json"),
     join(fixturesDir, "cases", "extends-chain", "base-tsconfig.json"),
   ]);
+});
+
+test("rejects when the given tsconfig cannot be parsed", async () => {
+  const resolver = new ResolverFactory({
+    tsconfig: { configFile: join(fixturesDir, "tsconfig_broken.json") },
+  });
+  const filename = join(fixturesDir, "main.ts");
+  assert.throws(() => resolver.findTsconfigSync(filename), /tsconfig_broken\.json/);
+  await expect(resolver.findTsconfigAsync(filename)).rejects.toThrow(/tsconfig_broken\.json/);
 });
 
 test("lists an extended tsconfig that cannot be parsed", () => {
