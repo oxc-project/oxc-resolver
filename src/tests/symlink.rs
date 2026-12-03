@@ -247,6 +247,23 @@ fn test_circular_symlink() {
     _ = fs::remove_file(&link2_path);
 }
 
+/// A link to a path below itself (`link -> link/dir`). Following it never visits the link's target
+/// twice: it comes back to the link itself, through the parent of the target.
+#[test]
+fn test_symlink_into_itself() {
+    let dir = fixture_root().join("unit/symlink/into-itself");
+    if !fs::symlink_metadata(dir.join("link")).is_ok_and(|m| m.is_symlink()) {
+        eprintln!("skip test_symlink_into_itself: symlinks unavailable");
+        return;
+    }
+
+    let resolver = Resolver::default();
+    let result = resolver.resolve(&dir, "./link");
+
+    // Should error due to circular symlink
+    result.unwrap_err();
+}
+
 // ----------------------------------------------------------------------------
 // `node_modules` canonicalization: assert the resolver's canonicalization equals
 // `std::fs::canonicalize` across package-manager layouts and symlink shapes.
