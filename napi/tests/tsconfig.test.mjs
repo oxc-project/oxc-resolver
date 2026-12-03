@@ -37,6 +37,19 @@ test("asynchronously uses an explicit tsconfig", async () => {
   ]);
 });
 
+test("lists an extended tsconfig that cannot be parsed", () => {
+  // `base.json` is not valid JSON. The tsconfig still loads, and the file is listed so that a
+  // watcher sees it being fixed.
+  const tsconfigDir = join(fixturesDir, "cases", "extends-unparsable");
+  const tsconfigPath = join(tsconfigDir, "tsconfig.json");
+  const resolver = new ResolverFactory({ tsconfig: { configFile: tsconfigPath } });
+  const result = resolver.findTsconfigSync(join(fixturesDir, "main.ts"));
+
+  assert.isNotNull(result);
+  assert.equal(result.tsconfig.compilerOptions.module, "ESNext");
+  assert.deepEqual(result.tsconfigFilePaths, [tsconfigPath, join(tsconfigDir, "base.json")]);
+});
+
 test("returns supported compiler options", () => {
   const tsconfigDir = join(fixturesDir, "cases", "extends");
   const tsconfigPath = join(tsconfigDir, "tsconfig.json");

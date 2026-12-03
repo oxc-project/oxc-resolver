@@ -179,6 +179,27 @@ fn extended_paths_follow_the_extends_chain() {
     assert_eq!(tsconfig.diagnostics(), []);
 }
 
+/// A tsconfig whose `extends` target is not valid JSON still loads, and lists the target in
+/// `extended_paths`, so that a watcher picks up the fix of the broken file (#1011).
+#[test]
+fn unparsable_extends_is_listed_in_extended_paths() {
+    let dir = env::current_dir().unwrap().join("fixtures/tsconfig/cases/extends-unparsable");
+    let tsconfig = resolver().resolve_tsconfig(&dir).unwrap();
+    assert_eq!(tsconfig.compiler_options.module.as_deref(), Some("ESNext"));
+    assert_eq!(tsconfig.extended_paths(), [dir.join("base.json")]);
+    let diagnostics = tsconfig.diagnostics();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].path, dir.join("tsconfig.json"));
+    assert!(
+        matches!(
+            &diagnostics[0].error,
+            ResolveError::TsconfigLoadFailed { path, source }
+                if *path == dir.join("base.json") && matches!(**source, ResolveError::Json(_))
+        ),
+        "{diagnostics:?}"
+    );
+}
+
 /// `a/tsconfig.json` and `b/tsconfig.json` extend each other, each after a base of its own.
 /// The circular `extends` is cut short where it leads back to the tsconfig the load started
 /// from, so each of the two gets the `paths` of the other one's base, whichever is loaded first.
