@@ -12,7 +12,7 @@
 //! matching the specification's limitation.
 //!
 //! Maps are loaded lazily because resolver construction cannot return errors, and are reloaded by
-//! [`Resolver::clear_cache`](crate::Resolver::clear_cache).
+//! [`ResolverImpl::clear_cache`](crate::ResolverImpl::clear_cache).
 //!
 //! [Node.js package map]: https://nodejs.org/api/packages.html#package-maps
 //! [multiple packages sharing one URL]: https://nodejs.org/api/packages.html#multiple-packages-for-the-same-url

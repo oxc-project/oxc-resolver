@@ -55,12 +55,14 @@ import assert from "assert";
 import path from "path";
 import resolve, { ResolverFactory } from "./index.js";
 
+const cwd = process.cwd();
+
 // `resolve`
-assert(resolve.sync(process.cwd(), "./index.js").path, path.join(cwd, "index.js"));
+assert.equal(resolve.sync(cwd, "./index.js").path, path.join(cwd, "index.js"));
 
 // `ResolverFactory`
 const resolver = new ResolverFactory();
-assert(resolver.sync(process.cwd(), "./index.js").path, path.join(cwd, "index.js"));
+assert.equal(resolver.sync(cwd, "./index.js").path, path.join(cwd, "index.js"));
 ```
 
 #### File-based Resolution
@@ -242,29 +244,33 @@ The following options are aligned with [enhanced-resolve], and is implemented fo
 
 See [index.d.ts](https://github.com/oxc-project/oxc-resolver/blob/main/napi/index.d.ts) for Node.js usage.
 
-| Field                                 | Default                   | Description                                                                                                                                               |
-| ------------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| alias                                 | {}                        | A hash map of module alias configurations                                                                                                                 |
-| aliasFields                           | []                        | A list of alias fields in description files                                                                                                               |
-| extensionAlias                        | {}                        | An object which maps extension to extension aliases                                                                                                       |
-| conditionNames                        | []                        | A list of exports field condition names                                                                                                                   |
-| enforceExtension                      | false                     | Enforce that an extension from extensions must be used                                                                                                    |
-| exportsFields                         | ["exports"]               | A list of exports fields in description files                                                                                                             |
-| extensions                            | [".js", ".json", ".node"] | A list of extensions which should be tried for files                                                                                                      |
-| fallback                              | {}                        | Same as `alias`, but only used if default resolving fails                                                                                                 |
-| fileSystem                            |                           | The file system which should be used                                                                                                                      |
-| fullySpecified                        | false                     | Request passed to resolve is already fully specified and extensions or main files are not resolved for it (they are still resolved for internal requests) |
-| mainFields                            | ["main"]                  | A list of main fields in description files                                                                                                                |
-| mainFiles                             | ["index"]                 | A list of main files in directories                                                                                                                       |
-| modules                               | ["node_modules"]          | A list of directories to resolve modules from, can be absolute path or folder name. Absolute `NODE_PATH` entries are appended automatically when set.     |
-| resolveToContext                      | false                     | Resolve to a context instead of a file                                                                                                                    |
-| preferRelative                        | false                     | Prefer to resolve module requests as relative request and fallback to resolving as module                                                                 |
-| preferAbsolute                        | false                     | Prefer to resolve server-relative urls as absolute paths before falling back to resolve in roots                                                          |
-| restrictions                          | []                        | A list of resolve restrictions, paths or `RegExp`s                                                                                                        |
-| roots                                 | []                        | A list of root paths                                                                                                                                      |
-| symlinks                              | true                      | Whether to resolve symlinks to their symlinked location                                                                                                   |
-| allowPackageExportsInDirectoryResolve | false                     | Allow `exports` field in `require('../directory')`. Not part of `enhanced-resolve`.                                                                       |
-| typesVersions                         | 'latest'                  | Match `typesVersions` and `types@<range>` conditions in `resolveDts*`: `'latest'`, a TypeScript version like `'6.0.3'`, or `false` to ignore.             |
+| Field                                 | Default                   | Description                                                                                                                                                                   |
+| ------------------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| alias                                 | {}                        | A hash map of module alias configurations                                                                                                                                     |
+| aliasFields                           | []                        | A list of alias fields in description files                                                                                                                                   |
+| extensionAlias                        | {}                        | An object which maps extension to extension aliases                                                                                                                           |
+| conditionNames                        | []                        | A list of exports field condition names                                                                                                                                       |
+| enforceExtension                      | false                     | Enforce that an extension from extensions must be used                                                                                                                        |
+| exportsFields                         | ["exports"]               | A list of exports fields in description files                                                                                                                                 |
+| extensions                            | [".js", ".json", ".node"] | A list of extensions which should be tried for files                                                                                                                          |
+| fallback                              | {}                        | Same as `alias`, but only used if default resolving fails                                                                                                                     |
+| fileSystem                            |                           | The file system which should be used                                                                                                                                          |
+| fullySpecified                        | false                     | Request passed to resolve is already fully specified and extensions or main files are not resolved for it (they are still resolved for internal requests)                     |
+| mainFields                            | ["main"]                  | A list of main fields in description files                                                                                                                                    |
+| mainFiles                             | ["index"]                 | A list of main files in directories                                                                                                                                           |
+| modules                               | ["node_modules"]          | A list of directories to resolve modules from, can be absolute path or folder name. Absolute `NODE_PATH` entries are appended automatically when set.                         |
+| resolveToContext                      | false                     | Resolve to a context instead of a file                                                                                                                                        |
+| preferRelative                        | false                     | Prefer to resolve module requests as relative request and fallback to resolving as module                                                                                     |
+| preferAbsolute                        | false                     | Prefer to resolve server-relative urls as absolute paths before falling back to resolve in roots                                                                              |
+| restrictions                          | []                        | A list of resolve restrictions, paths or `RegExp`s                                                                                                                            |
+| roots                                 | []                        | A list of root paths                                                                                                                                                          |
+| symlinks                              | true                      | Whether to resolve symlinks to their symlinked location                                                                                                                       |
+| allowPackageExportsInDirectoryResolve | false                     | Allow `exports` field in `require('../directory')`. Not part of `enhanced-resolve`.                                                                                           |
+| builtinModules                        | false                     | Return `ResolveError::Builtin` for Node.js built-in modules such as `zlib`                                                                                                    |
+| moduleType                            | false                     | Resolve the module type (`module`, `commonjs`, `json`, `wasm`, `addon`) of the resolved file                                                                                  |
+| nodePath                              | true                      | Append the absolute entries of the `NODE_PATH` environment variable to `modules`                                                                                              |
+| packageMap                            | None                      | Rust only: path to a [Node.js package map](#nodejs-package-maps). Without it, `--experimental-package-map` is read from `NODE_OPTIONS` (Node.js: from `process.execArgv` too) |
+| typesVersions                         | 'latest'                  | Match `typesVersions` and `types@<range>` conditions in `resolveDts*`: `'latest'`, a TypeScript version like `'6.0.3'`, or `false` to ignore.                                 |
 
 ### TypeScript Configuration
 
@@ -280,16 +286,16 @@ In Rust these are `TsconfigDiscovery::Auto`, `TsconfigDiscovery::AutoStrict` and
 
 What is read from a tsconfig:
 
-| Field                                          | Use                                                                                                                                                 |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `extends`                                      | A path, a package or an array of them. A target that is missing or circular is skipped and reported in `TsConfig::diagnostics()`; the rest applies. |
-| `files`, `include`, `exclude`                  | Decide which tsconfig a file belongs to, with TypeScript's matching rules. Without `exclude`, `outDir` and `declarationDir` are excluded.           |
-| `references`                                   | Followed as a graph, nested references and cycles included.                                                                                         |
-| `compilerOptions.paths`, `baseUrl`, `rootDirs` | Map a specifier before it is resolved. `${configDir}` is substituted.                                                                               |
-| `compilerOptions.customConditions`             | Conditions that match in the `exports` and `imports` of a `package.json`, on top of `conditionNames`.                                               |
-| `compilerOptions.moduleSuffixes`               | Suffixes to look for before the extension of a file: with `[".ios", ""]`, `./util` is `util.ios.ts` when that exists and `util.ts` otherwise.       |
-| `compilerOptions.allowJs`                      | Whether the tsconfig lists JavaScript files. On by default in a `jsconfig.json`.                                                                    |
-| The other `compilerOptions` of `findTsconfig*` | Not used for resolution. They are inherited through `extends` and returned for tools that transform code.                                           |
+| Field                                          | Use                                                                                                                                                                         |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `extends`                                      | A path, a package or an array of them. A target that is missing, unreadable, unparsable or circular is skipped and reported in `TsConfig::diagnostics()`; the rest applies. |
+| `files`, `include`, `exclude`                  | Decide which tsconfig a file belongs to, with TypeScript's matching rules. Without `exclude`, `outDir` and `declarationDir` are excluded.                                   |
+| `references`                                   | Followed as a graph, nested references and cycles included.                                                                                                                 |
+| `compilerOptions.paths`, `baseUrl`, `rootDirs` | Map a specifier before it is resolved. `${configDir}` is substituted.                                                                                                       |
+| `compilerOptions.customConditions`             | Conditions that match in the `exports` and `imports` of a `package.json`, on top of `conditionNames`.                                                                       |
+| `compilerOptions.moduleSuffixes`               | Suffixes to look for before the extension of a file: with `[".ios", ""]`, `./util` is `util.ios.ts` when that exists and `util.ts` otherwise.                               |
+| `compilerOptions.allowJs`                      | Whether the tsconfig lists JavaScript files. On by default in a `jsconfig.json`.                                                                                            |
+| The other `compilerOptions` of `findTsconfig*` | Not used for resolution. They are inherited through `extends` and returned for tools that transform code.                                                                   |
 
 A key set to `null` is not inherited through `extends`, as in TypeScript.
 

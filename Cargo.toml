@@ -7,7 +7,6 @@ authors = ["Boshen <boshenc@gmail.com>"]
 categories = ["development-tools"]
 edition = "2024"
 homepage = "https://github.com/oxc-project/oxc-resolver"
-include = ["/src", "/examples", "/benches"]
 keywords = ["node", "resolve", "cjs", "esm", "enhanced-resolve"]
 license = "MIT"
 readme = "README.md"
