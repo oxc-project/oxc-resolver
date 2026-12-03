@@ -68,6 +68,46 @@ fn auto_discovery_with_base_config_from_symlinked_package() {
     assert_eq!(resolved_path, Ok(dir.join("src/b.ts")));
 }
 
+/// `root-dirs/tsconfig.json` extends `gen/tsconfig.json`, which declares
+/// `rootDirs: ["..", "./types"]`, the way SvelteKit maps `./$types`. TypeScript resolves
+/// `./data` from `src/consumer.ts` to `gen/types/src/data.ts` through `link` as well as `real`.
+#[test]
+fn root_dirs_through_symlinked_directory() {
+    let dir = fixture();
+    let resolver = resolver();
+    for root in ["link", "real"] {
+        let importer = dir.join(root).join("root-dirs/src/consumer.ts");
+        let resolved_path = resolver.resolve_file(&importer, "./data").map(|r| r.full_path());
+        assert_eq!(resolved_path, Ok(dir.join("real/root-dirs/gen/types/src/data.ts")), "{root}");
+    }
+}
+
+/// A configured tsconfig and the importer need not be reached through the same directory
+/// for `rootDirs` to apply.
+#[test]
+fn root_dirs_of_configured_tsconfig_through_symlinked_directory() {
+    let dir = fixture();
+    for config_root in ["link", "real"] {
+        let resolver = Resolver::new(ResolveOptions {
+            extensions: vec![".ts".into()],
+            tsconfig: Some(TsconfigDiscovery::Manual(TsconfigOptions {
+                config_file: dir.join(config_root).join("root-dirs/tsconfig.json"),
+                references: TsconfigReferences::Disabled,
+            })),
+            ..ResolveOptions::default()
+        });
+        for importer_root in ["link", "real"] {
+            let importer = dir.join(importer_root).join("root-dirs/src/consumer.ts");
+            let resolved_path = resolver.resolve_file(&importer, "./data").map(|r| r.full_path());
+            assert_eq!(
+                resolved_path,
+                Ok(dir.join("real/root-dirs/gen/types/src/data.ts")),
+                "tsconfig through {config_root}, importer through {importer_root}"
+            );
+        }
+    }
+}
+
 /// The `paths` a tsconfig inherits through `extends` are built once and shared with the other
 /// tsconfigs inheriting them, unless they are anchored differently.
 #[test]
