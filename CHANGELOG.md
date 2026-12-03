@@ -7,6 +7,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [12.0.0](https://github.com/oxc-project/oxc-resolver/compare/v11.24.3...v12.0.0) - 2026-12-03
+
+### <!-- 0 -->🚀 Features
+
+- *(napi)* accept `RegExp` and path strings in `restrictions` ([#1509](https://github.com/oxc-project/oxc-resolver/pull/1509)) (by @Boshen)
+- *(tsconfig)* apply `customConditions` and `moduleSuffixes` ([#1499](https://github.com/oxc-project/oxc-resolver/pull/1499)) (by @Boshen)
+- *(tsconfig)* discover `jsconfig.json` ([#1497](https://github.com/oxc-project/oxc-resolver/pull/1497)) (by @Boshen)
+- *(dts)* [**breaking**] default `typesVersions` to `Latest` and remove `TypesVersions::First` ([#1445](https://github.com/oxc-project/oxc-resolver/pull/1445)) (by @sxzzbot)
+- *(dts)* add `typesVersions` option to select entries by TypeScript version ([#1422](https://github.com/oxc-project/oxc-resolver/pull/1422)) (by @sxzzbot)
+- *(napi)* expose findTsconfig methods in Node API ([#1403](https://github.com/oxc-project/oxc-resolver/pull/1403)) (by @sapphi-red)
+- support Node.js package maps ([#1331](https://github.com/oxc-project/oxc-resolver/pull/1331)) (by @Boshen)
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- *(tsconfig)* apply `rootDirs` to an importer below a symlinked directory ([#1502](https://github.com/oxc-project/oxc-resolver/pull/1502)) (by @Boshen)
+- *(tsconfig)* do not inherit what a tsconfig sets to `null` ([#1498](https://github.com/oxc-project/oxc-resolver/pull/1498)) (by @Boshen)
+- *(tsconfig)* match `include` and `exclude` the way TypeScript does ([#1496](https://github.com/oxc-project/oxc-resolver/pull/1496)) (by @Boshen)
+- *(tsconfig)* give a file no tsconfig lists the nearest tsconfig ([#1495](https://github.com/oxc-project/oxc-resolver/pull/1495)) (by @Boshen)
+- *(tsconfig)* follow project references as a graph ([#1494](https://github.com/oxc-project/oxc-resolver/pull/1494)) (by @Boshen)
+- *(tsconfig)* find an `extends` package config the way TypeScript does ([#1493](https://github.com/oxc-project/oxc-resolver/pull/1493)) (by @Boshen)
+- *(tsconfig)* keep a tsconfig when what it extends or references cannot be loaded ([#1492](https://github.com/oxc-project/oxc-resolver/pull/1492)) (by @Boshen)
+- *(dts)* resolve `exports` and `imports` like TypeScript ([#1487](https://github.com/oxc-project/oxc-resolver/pull/1487)) (by @Boshen)
+- expand 8.3 short names in symlink targets on Windows ([#1483](https://github.com/oxc-project/oxc-resolver/pull/1483)) (by @shulaoda)
+- *(tsconfig)* preserve inherited file pattern anchors ([#1358](https://github.com/oxc-project/oxc-resolver/pull/1358)) (by @camc314)
+- align subpath imports containing `?` and `#` with Vite ([#1443](https://github.com/oxc-project/oxc-resolver/pull/1443)) (by @Boshen)
+- honor Node's package-map CLI option ([#1441](https://github.com/oxc-project/oxc-resolver/pull/1441)) (by @Boshen)
+- *(tsconfig)* resolve dot-prefixed path aliases ([#1388](https://github.com/oxc-project/oxc-resolver/pull/1388)) (by @Boshen)
+- *(bench)* stabilize CodSpeed workloads ([#1435](https://github.com/oxc-project/oxc-resolver/pull/1435)) (by @Boshen)
+- *(cache)* keep links to unsupported DOS device paths instead of failing ([#1428](https://github.com/oxc-project/oxc-resolver/pull/1428)) (by @shulaoda)
+- *(tsconfig)* do not let a reference without paths shadow the parent ([#1424](https://github.com/oxc-project/oxc-resolver/pull/1424)) (by @JounQin)
+- isolate tsconfig caches across resolver clones ([#1402](https://github.com/oxc-project/oxc-resolver/pull/1402)) (by @sapphi-red)
+- reject invalid IPv6 file URL hosts ([#1434](https://github.com/oxc-project/oxc-resolver/pull/1434)) (by @Boshen)
+- preserve unicode in escaped fragment paths ([#1433](https://github.com/oxc-project/oxc-resolver/pull/1433)) (by @Boshen)
+- *(dts)* try the `.json` file itself after `.d.json.ts` for json imports ([#1377](https://github.com/oxc-project/oxc-resolver/pull/1377)) (by @ocavue)
+
+### <!-- 2 -->🚜 Refactor
+
+- classify exports keys once in package_exports_resolve ([#1486](https://github.com/oxc-project/oxc-resolver/pull/1486)) (by @Boshen)
+- *(tsconfig)* share ${configDir} handling ([#1460](https://github.com/oxc-project/oxc-resolver/pull/1460)) (by @Boshen)
+- merge the two bare-package loaders ([#1455](https://github.com/oxc-project/oxc-resolver/pull/1455)) (by @Boshen)
+- fold the repeated exports-field loops ([#1454](https://github.com/oxc-project/oxc-resolver/pull/1454)) (by @Boshen)
+- share the percent-encoded separator and drive-letter checks ([#1449](https://github.com/oxc-project/oxc-resolver/pull/1449)) (by @Boshen)
+- *(napi)* share the alias and fallback conversion ([#1450](https://github.com/oxc-project/oxc-resolver/pull/1450)) (by @Boshen)
+
+### <!-- 3 -->📚 Documentation
+
+- *(tsconfig)* describe tsconfig handling and its differences from TypeScript ([#1500](https://github.com/oxc-project/oxc-resolver/pull/1500)) (by @Boshen)
+- fix stale comments ([#1447](https://github.com/oxc-project/oxc-resolver/pull/1447)) (by @Boshen)
+
+### <!-- 4 -->⚡ Performance
+
+- *(cache)* track only the links being followed when detecting circular symlinks ([#1504](https://github.com/oxc-project/oxc-resolver/pull/1504)) (by @Boshen)
+- find the `package.json` of a package without reading the directories below it ([#1503](https://github.com/oxc-project/oxc-resolver/pull/1503)) (by @Boshen)
+- *(tsconfig)* share inherited `paths` between tsconfigs ([#1489](https://github.com/oxc-project/oxc-resolver/pull/1489)) (by @Boshen)
+- *(cache)* drop the canonical path copy from every cache entry ([#1488](https://github.com/oxc-project/oxc-resolver/pull/1488)) (by @Boshen)
+- *(cache)* skip `strip_prefix` when canonicalizing below a symlink ([#1470](https://github.com/oxc-project/oxc-resolver/pull/1470)) (by @Boshen)
+- *(tsconfig)* index wildcard path prefixes ([#1430](https://github.com/oxc-project/oxc-resolver/pull/1430)) (by @Dunqing)
+- enable Wasm 128bit SIMD Extension ([#1400](https://github.com/oxc-project/oxc-resolver/pull/1400)) (by @sapphi-red)
+
+### <!-- 6 -->🧪 Testing
+
+- *(tsconfig)* list an unparsable `extends` target in `extended_paths` ([#1506](https://github.com/oxc-project/oxc-resolver/pull/1506)) (by @Boshen)
+- *(tsconfig)* add a conformance harness against TypeScript ([#1491](https://github.com/oxc-project/oxc-resolver/pull/1491)) (by @Boshen)
+
+### Contributors
+
+* @Boshen
+* @shulaoda
+* @renovate[bot]
+* @camc314
+* @sxzzbot
+* @Dunqing
+* @sapphi-red
+* @JounQin
+* @ocavue
+
 ## [11.24.3](https://github.com/oxc-project/oxc-resolver/compare/v11.24.2...v11.24.3) - 2026-08-24
 
 ### <!-- 2 -->🚜 Refactor
