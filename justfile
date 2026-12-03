@@ -78,10 +78,6 @@ lint:
 doc:
   RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --all-features
 
-# Get code coverage
-codecov:
-  cargo codecov --html
-
 # Run the benchmarks.
 benchmark:
   cargo bench --bench resolver
