@@ -1011,20 +1011,13 @@ impl ResolverImpl {
     }
 
     fn check_restrictions(&self, path: &Path) -> bool {
-        // https://github.com/webpack/enhanced-resolve/blob/a998c7d218b7a9ec2461fc4fddd1ad5dd7687485/lib/RestrictionsPlugin.js#L19-L24
-        fn is_inside(path: &Path, parent: &Path) -> bool {
-            if !path.starts_with(parent) {
-                return false;
-            }
-            if path.as_os_str().len() == parent.as_os_str().len() {
-                return true;
-            }
-            path.strip_prefix(parent).is_ok_and(|p| p == Path::new("./"))
-        }
         for restriction in &self.options.restrictions {
             match restriction {
                 Restriction::Path(restricted_path) => {
-                    if !is_inside(path, restricted_path) {
+                    // `isInside` of https://github.com/webpack/enhanced-resolve/blob/a998c7d218b7a9ec2461fc4fddd1ad5dd7687485/lib/RestrictionsPlugin.js#L19-L24:
+                    // the path is the restricted directory or below it.
+                    // `Path::starts_with` compares whole components, so `/a/bc` is not inside `/a/b`.
+                    if !path.starts_with(restricted_path) {
                         return false;
                     }
                 }
