@@ -101,6 +101,12 @@ describe("option", () => {
         /\/restrictions\/node_modules\/pck1\/index\.css$/,
       );
       assert.equal(resolvePath(options(/\.CSS$/), "pck1"), "Cannot find module 'pck1'");
+      // A sticky match must start at the beginning of the path.
+      assert.equal(resolvePath(options(/\.css$/y), "pck1"), "Cannot find module 'pck1'");
+      assert.match(
+        resolvePath(options(/.*\.css$/y), "pck1"),
+        /\/restrictions\/node_modules\/pck1\/index\.css$/,
+      );
     });
 
     it("should respect a string restriction", () => {

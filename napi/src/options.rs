@@ -262,9 +262,11 @@ impl FromNapiValue for RestrictionEntry {
     }
 }
 
-fn regex_restriction(re: Regex) -> oxc_resolver::Restriction {
+/// A restriction that the path must match `re`. With `sticky` (the `y` flag), like
+/// `RegExp.prototype.test` with `lastIndex` 0, the match must start at the beginning.
+fn regex_restriction(re: Regex, sticky: bool) -> oxc_resolver::Restriction {
     oxc_resolver::Restriction::Fn(Arc::new(move |path| {
-        re.find(path.to_str().unwrap_or_default()).is_some()
+        re.find(path.to_str().unwrap_or_default()).is_some_and(|m| !sticky || m.start() == 0)
     }))
 }
 
@@ -275,9 +277,12 @@ impl TryFrom<RestrictionEntry> for oxc_resolver::Restriction {
         match val {
             RestrictionEntry::Path(path) => Ok(Self::Path(PathBuf::from(path))),
             RestrictionEntry::Regex { source, flags } => {
-                Regex::with_flags(&source, flags.as_str()).map(regex_restriction).map_err(|e| {
-                    napi::Error::from_reason(format!("Invalid regex /{source}/{flags}: {e}"))
-                })
+                let sticky = flags.contains('y');
+                Regex::with_flags(&source, flags.as_str())
+                    .map(|re| regex_restriction(re, sticky))
+                    .map_err(|e| {
+                        napi::Error::from_reason(format!("Invalid regex /{source}/{flags}: {e}"))
+                    })
             }
             RestrictionEntry::Object(restriction) => restriction.try_into(),
         }
@@ -291,7 +296,7 @@ impl TryFrom<Restriction> for oxc_resolver::Restriction {
         match (val.path, val.regex) {
             (None, None) => Err(napi::Error::from_reason("Should specify path or regex")),
             (None, Some(regex)) => Regex::new(&regex)
-                .map(regex_restriction)
+                .map(|re| regex_restriction(re, /* sticky */ false))
                 .map_err(|e| napi::Error::from_reason(format!("Invalid regex: {e}"))),
             (Some(path), None) => Ok(oxc_resolver::Restriction::Path(PathBuf::from(path))),
             (Some(_), Some(_)) => Err(napi::Error::from_reason(
