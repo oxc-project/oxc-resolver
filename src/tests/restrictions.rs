@@ -54,6 +54,19 @@ fn should_respect_string_restriction() {
 
     let resolution = resolver.resolve(&f, "pck2");
     assert_eq!(resolution, Err(ResolveError::NotFound("pck2".to_string())));
+
+    // A file below the restricted directory is allowed.
+    let resolution = resolver.resolve(&f, "pck1").map(|r| r.full_path());
+    assert_eq!(resolution, Ok(f.join("node_modules/pck1/index.js")));
+
+    // A sibling whose name starts with the restricted directory's name is not inside it.
+    let resolver = Resolver::new(ResolveOptions {
+        extensions: vec![".js".into()],
+        restrictions: vec![Restriction::Path(f.join("node_modules/pck"))],
+        ..ResolveOptions::default()
+    });
+    let resolution = resolver.resolve(&f, "pck1");
+    assert_eq!(resolution, Err(ResolveError::NotFound("pck1".to_string())));
 }
 
 #[test]
@@ -276,12 +289,11 @@ fn should_respect_parent_directory_restriction() {
 
     let resolver = Resolver::new(ResolveOptions {
         extensions: vec![".js".into()],
-        restrictions: vec![Restriction::Path(fixture)],
+        restrictions: vec![Restriction::Path(fixture.clone())],
         ..ResolveOptions::default()
     });
 
-    // Files outside the fixture directory should be rejected
-    // pck2's main field points to ../../../c.js which is outside restrictions dir
-    let resolution = resolver.resolve(&f, "pck2");
-    assert_eq!(resolution, Err(ResolveError::NotFound("pck2".to_string())));
+    // pck2's main field points to ../../../c.js, which is outside `f` but inside `fixture`.
+    let resolution = resolver.resolve(&f, "pck2").map(|r| r.full_path());
+    assert_eq!(resolution, Ok(fixture.join("c.js")));
 }
