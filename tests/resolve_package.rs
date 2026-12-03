@@ -213,15 +213,23 @@ fn minimatch() {
     assert_eq!(resolution.module_type(), Some(ModuleType::CommonJs));
 }
 
-// NOTE: pnpm v10 shortens windows directory path.
-// `virtualStoreDirMaxLength: 1024` is set in pnpm-workspace.yaml to keep the long name.
 #[test]
 fn windows_symlinked_longfilename() {
     let dir = dir();
     let path = dir.join("fixtures/pnpm");
-    let module_path = dir.join("node_modules")
-        .join(".pnpm")
-        .join("@oxc-resolver+test-longfilename-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@file+fixtures+pnpm+longfilename")
+    // pnpm shortens long virtual store directory names and appends a hash, so look the directory up.
+    let store_dir = dir
+        .join("node_modules/.pnpm")
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("@oxc-resolver+test-longfilename-"))
+        })
+        .expect("the longfilename fixture must be installed");
+    let module_path = store_dir
         .join("node_modules")
         .join("@oxc-resolver")
         .join("test-longfilename-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")

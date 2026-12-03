@@ -31,4 +31,5 @@ peerDependencyRules:
     vite: "*"
     vitest: "*"
 
-virtualStoreDirMaxLength: 1024
+# pnpm defaults to 60 on Windows and 120 elsewhere; use one length so store paths match on every OS.
+virtualStoreDirMaxLength: 120
