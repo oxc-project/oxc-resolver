@@ -1342,6 +1342,7 @@ impl ResolverImpl {
                     |(_, last)| last.strip_suffix('/').unwrap_or(last),
                 );
 
+                let (_, package_subpath) = Self::parse_package_specifier(specifier);
                 let inner_request = if pkg_name.is_empty() {
                     subpath.map_or_else(
                         || ".".to_string(),
@@ -1351,19 +1352,25 @@ impl ResolverImpl {
                         },
                     )
                 } else {
-                    let (first, rest) = specifier.split_once('/').unwrap_or((specifier, ""));
                     // the original `pkg_name` in cached path could be different with specifier
                     // due to alias like `"custom-minimist": "npm:minimist@^1.2.8"`
                     // in this case, `specifier` is `pkg_name`'s source of truth
-                    let pkg_name = if first.starts_with('@') {
-                        &format!("{first}/{}", rest.split_once('/').unwrap_or((rest, "")).0)
-                    } else {
-                        first
-                    };
-                    let inner_specifier = specifier.strip_prefix(pkg_name).unwrap();
                     String::from("./")
-                        + inner_specifier.strip_prefix("/").unwrap_or(inner_specifier)
+                        + package_subpath.strip_prefix("/").unwrap_or(package_subpath)
                 };
+
+                // `load_package_self` skips the `exports` of an alias or git dependency, whose
+                // `name` differs. An error falls through, so files outside `exports` keep
+                // resolving. `as_path` trims PnP's trailing slash so the `package.json` is found.
+                if let Ok(Some(path)) = self.load_package_exports(
+                    specifier,
+                    package_subpath,
+                    &self.cache.value(path.components().as_path()),
+                    tsconfig,
+                    ctx,
+                ) {
+                    return Ok(Some(path));
+                }
 
                 // it could be a directory with `package.json` that redirects to another file,
                 // take `@atlaskit/pragmatic-drag-and-drop` for example, as described at import-js/eslint-import-resolver-typescript#409
