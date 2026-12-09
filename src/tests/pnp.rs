@@ -3,7 +3,7 @@
 //! enhanced_resolve's test <https://github.com/webpack/enhanced-resolve/blob/main/test/pnp.test.js>
 //! cannot be ported over because it uses mocks on `pnpApi` provided by the runtime.
 
-use crate::{ResolveError::NotFound, ResolveOptions, Resolver};
+use crate::{ResolveError, ResolveError::NotFound, ResolveOptions, Resolver};
 
 #[test]
 fn pnp_basic() {
@@ -168,6 +168,58 @@ fn resolve_npm_protocol_alias() {
         Ok(fixture.join(
             ".yarn/cache/@atlaskit-pragmatic-drag-and-drop-npm-1.7.3-a09c04b71c-d7c6e1a2e4.zip/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/cjs/index.js"
         ))
+    );
+}
+
+#[test]
+fn resolve_npm_protocol_alias_exports() {
+    let fixture = super::fixture_root().join("pnp");
+
+    let resolver = Resolver::new(ResolveOptions {
+        cwd: Some(fixture.clone()),
+        yarn_pnp: true,
+        condition_names: vec!["node".into(), "require".into()],
+        ..ResolveOptions::default()
+    });
+
+    // `aliased-pathe` is `npm:pathe`, whose `package.json` is named `pathe`.
+    // `./utils` only exists through `exports`, there is no `utils` file or directory.
+    assert_eq!(
+        resolver.resolve(&fixture, "aliased-pathe").map(|r| r.full_path()),
+        Ok(fixture
+            .join(".yarn/cache/pathe-npm-2.0.3-0924246ee0-c118dc5a8b.zip/node_modules/pathe/dist/index.cjs"))
+    );
+
+    assert_eq!(
+        resolver.resolve(&fixture, "aliased-pathe/utils").map(|r| r.full_path()),
+        Ok(fixture
+            .join(".yarn/cache/pathe-npm-2.0.3-0924246ee0-c118dc5a8b.zip/node_modules/pathe/dist/utils.cjs"))
+    );
+
+    // A file outside `exports` still resolves through an alias, as it did before `exports` applied
+    assert_eq!(
+        resolver.resolve(&fixture, "aliased-pathe/dist/utils.cjs").map(|r| r.full_path()),
+        Ok(fixture
+            .join(".yarn/cache/pathe-npm-2.0.3-0924246ee0-c118dc5a8b.zip/node_modules/pathe/dist/utils.cjs"))
+    );
+
+    // A package installed under its own name keeps enforcing its `exports`
+    assert!(matches!(
+        resolver.resolve(&fixture, "preact/dist/preact.js"),
+        Err(ResolveError::PackagePathNotExported { .. })
+    ));
+
+    // `exports` take precedence over `main` (`./dist/index.cjs`)
+    let resolver = resolver.clone_with_options(ResolveOptions {
+        cwd: Some(fixture.clone()),
+        yarn_pnp: true,
+        condition_names: vec!["node".into(), "import".into()],
+        ..ResolveOptions::default()
+    });
+    assert_eq!(
+        resolver.resolve(&fixture, "aliased-pathe").map(|r| r.full_path()),
+        Ok(fixture
+            .join(".yarn/cache/pathe-npm-2.0.3-0924246ee0-c118dc5a8b.zip/node_modules/pathe/dist/index.mjs"))
     );
 }
 
