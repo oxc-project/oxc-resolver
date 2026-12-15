@@ -51,3 +51,48 @@ jobs:
           # Fix available_parallelism(). DashMap uses
           # the available CPU count to size the resolver's caches.
           run: taskset --cpu-list 0 cargo codspeed run
+
+  seabed:
+    name: Seabed
+    # Fork PRs get no OIDC token to upload with, so skip them before building.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # Authenticates the Seabed upload.
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+
+      - uses: oxc-project/setup-rust@3d6fb132fbe7cdcb66bf8ec193911c2945369d12 # v1.0.17
+        with:
+          cache-key: seabed
+          save-cache: ${{ github.ref_name == 'main' }}
+          tools: just
+
+      - uses: ./.github/actions/pnpm
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+
+      - name: Install bench-pm fixtures
+        run: just install-bench-fixtures
+
+      - name: Build benchmarks
+        id: build
+        shell: bash
+        run: |
+          # criterion2's `callgrind` feature marks each benchmark's routine, so Seabed counts only the routine.
+          benches=$(cargo build --release --benches --locked --message-format=json \
+            --features yarn_pnp,criterion2/callgrind \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.kind == ["bench"]) | .executable')
+          [[ -n $benches ]]
+          { echo 'benches<<EOF'; echo "$benches"; echo 'EOF'; } >> "$GITHUB_OUTPUT"
+
+      - name: Count instructions
+        uses: oxc-project/seabed/actions/criterion@55b60fbaead342a9d99525ca7acc892aae192e8f
+        with:
+          benchmarks: ${{ steps.build.outputs.benches }}
+          # Their routines run on rayon's threads, and Seabed counts only the thread that runs the routine.
+          exclude: /multi-thread/
+          repeat: 2
