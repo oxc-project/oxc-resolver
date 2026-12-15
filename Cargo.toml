@@ -129,7 +129,7 @@ simd-json = { version = "0.19.0", default-features = false, features = ["runtime
 self_cell = "1" # Used by simd implementation for self-referential struct
 
 [dev-dependencies]
-criterion2 = { version = "3.1.0", default-features = false }
+criterion2 = { version = "3.2.0", default-features = false }
 dirs = { version = "7.0.0" }
 pico-args = "0.5.0"
 rayon = { version = "1.12.0" }

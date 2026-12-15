@@ -95,4 +95,3 @@ jobs:
           benchmarks: ${{ steps.build.outputs.benches }}
           # Their routines run on rayon's threads, and Seabed counts only the thread that runs the routine.
           exclude: /multi-thread/
-          repeat: 2
