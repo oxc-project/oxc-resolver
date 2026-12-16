@@ -126,7 +126,8 @@ jobs:
         with:
           cache-key: wasi
           save-cache: ${{ github.ref_name == 'main' }}
-          tools: wasmtime
+          # wasi-threads (`-S threads`) was removed in wasmtime 47.
+          tools: wasmtime@46.0.3
 
       - uses: ./.github/actions/pnpm
 
