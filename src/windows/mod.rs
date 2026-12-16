@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 mod metadata;
 mod short_names;
@@ -48,6 +51,51 @@ pub fn strip_windows_prefix(path: PathBuf) -> Result<PathBuf, ResolveError> {
     };
 
     Ok(path)
+}
+
+/// Spells the drive letter of the symlink `target` of `link` like the drive letter of `link`.
+///
+/// A target keeps the drive-letter case it was written with, e.g. `C:\project\dep` for a link in
+/// `c:\project\node_modules`. Without this, a file reached both directly and through the link
+/// would have two paths that differ only in the drive-letter case.
+pub fn match_drive_letter_case(link: &Path, target: PathBuf) -> PathBuf {
+    let (Some(link_drive), Some(target_drive)) = (drive_letter(link), drive_letter(&target)) else {
+        return target;
+    };
+    if link_drive == target_drive || !link_drive.eq_ignore_ascii_case(&target_drive) {
+        return target;
+    }
+    let mut bytes = target.into_os_string().into_encoded_bytes();
+    bytes[0] = link_drive;
+    // SAFETY: `bytes` come from `into_encoded_bytes`, and replacing an ASCII byte with another
+    // ASCII byte keeps them valid.
+    PathBuf::from(unsafe { OsString::from_encoded_bytes_unchecked(bytes) })
+}
+
+fn drive_letter(path: &Path) -> Option<u8> {
+    match path.as_os_str().as_encoded_bytes() {
+        [drive, b':', ..] if drive.is_ascii_alphabetic() => Some(*drive),
+        _ => None,
+    }
+}
+
+#[test]
+fn test_match_drive_letter_case() {
+    let cases = [
+        (r"c:\project\node_modules\dep", r"C:\project\dep", r"c:\project\dep"),
+        (r"C:\project\node_modules\dep", r"c:\project\dep", r"C:\project\dep"),
+        (r"c:\project\node_modules\dep", r"c:\project\dep", r"c:\project\dep"),
+        // Another drive, a UNC path or a relative path is kept as is.
+        (r"c:\project\node_modules\dep", r"D:\dep", r"D:\dep"),
+        (r"c:\project\node_modules\dep", r"\\server\share\dep", r"\\server\share\dep"),
+        (r"c:\project\node_modules\dep", r"..\dep", r"..\dep"),
+        (r"\\server\share\node_modules\dep", r"C:\project\dep", r"C:\project\dep"),
+    ];
+
+    for (link, target, expected) in cases {
+        let actual = match_drive_letter_case(Path::new(link), PathBuf::from(target));
+        assert_eq!(actual.as_os_str(), expected, "{link} -> {target}");
+    }
 }
 
 #[test]
