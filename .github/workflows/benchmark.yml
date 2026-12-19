@@ -17,19 +17,22 @@ concurrency:
   cancel-in-progress: ${{ github.ref_name != 'main' }}
 
 jobs:
-  benchmark:
-    name: Benchmark
-    runs-on: ubuntu-latest
+  seabed:
+    name: Seabed
+    # Fork PRs get no OIDC token to upload with, so skip them before building.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
     permissions:
-      id-token: write # required for OIDC authentication with CodSpeed
+      contents: read
+      id-token: write # Authenticates the Seabed upload.
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
 
       - uses: oxc-project/setup-rust@3d6fb132fbe7cdcb66bf8ec193911c2945369d12 # v1.0.17
         with:
-          cache-key: benchmark
+          cache-key: seabed
           save-cache: ${{ github.ref_name == 'main' }}
-          tools: cargo-codspeed@6.0.0,just
+          tools: just
 
       - uses: ./.github/actions/pnpm
 
@@ -40,14 +43,27 @@ jobs:
       - name: Install bench-pm fixtures
         run: just install-bench-fixtures
 
-      - run: cargo codspeed build --locked --features codspeed,yarn_pnp
-        env:
-          RUSTFLAGS: "-C debuginfo=1 -C strip=none"
+      - name: Build benchmarks
+        id: build
+        shell: bash
+        run: |
+          # criterion2's `callgrind` feature marks each benchmark's routine, so Seabed counts only the routine.
+          benches=$(cargo build --release --locked --benches --features yarn_pnp,criterion2/callgrind --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.kind == ["bench"]) | .executable')
+          [[ -n $benches ]]
+          { echo 'benches<<EOF'; echo "$benches"; echo 'EOF'; } >> "$GITHUB_OUTPUT"
 
-      - uses: CodSpeedHQ/action@c4fd08a3a159bd0cc208da1e0edf32b8c47d75e5 # v5.4.0
-        timeout-minutes: 30
+      - name: Count instructions
+        uses: oxc-project/seabed/actions/criterion@3659dee33192a4c5fec502115a762708accd98c7
         with:
-          mode: simulation
-          # Fix available_parallelism(). DashMap uses
-          # the available CPU count to size the resolver's caches.
-          run: taskset --cpu-list 0 cargo codspeed run
+          benchmarks: ${{ steps.build.outputs.benches }}
+          # Their routines run on rayon's threads, and Seabed counts only the thread that runs the routine.
+          exclude: /multi-thread/
+
+      - name: Estimate cycles
+        uses: oxc-project/seabed/actions/criterion@3659dee33192a4c5fec502115a762708accd98c7
+        with:
+          benchmarks: ${{ steps.build.outputs.benches }}
+          # Rayon's threads interleave differently from run to run under Valgrind, so their estimates don't repeat.
+          exclude: /multi-thread/
+          tool: valgrind
