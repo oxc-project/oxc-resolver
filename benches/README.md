@@ -1,8 +1,10 @@
 # Benchmarks
 
 `just benchmark` runs the resolver benchmarks. `just install-bench-fixtures`
-followed by `just benchmark-pm` runs the eight package-manager layouts. CI runs the
-same two targets with CodSpeed CPU simulation on `ubuntu-latest`.
+followed by `just benchmark-pm` runs the eight package-manager layouts. CI counts the
+instructions of the same two targets with [Seabed](https://github.com/oxc-project/seabed)
+on `ubuntu-24.04`. Seabed counts only the thread that runs each routine, so it skips the
+`multi-thread` benchmarks.
 
 The workloads control setup and execution order to reduce variance:
 
@@ -16,12 +18,10 @@ The workloads control setup and execution order to reduce variance:
 - The in-memory filesystem loads fixtures in sorted order and shares an immutable
   snapshot. `cold-resolve-and-drop` measures resolver creation, resolution, and
   destruction without copying the fixture filesystem.
-- Package-manager fixtures install from frozen lockfiles. CI also pins the
-  CodSpeed CLI and uses one CPU via `taskset`, fixing the CPU count DashMap uses
-  to size the resolver's caches.
+- Package-manager fixtures install from frozen lockfiles.
 
 The changed workloads need a fresh baseline on `main`. Compare repeated runs of
-the same commit when checking variance. CPU simulation excludes filesystem syscall
+the same commit when checking variance. Instruction counts exclude filesystem syscall
 time; use local timings on the same idle machine to assess I/O and parallel
 throughput. Compiler, runner-image, dependency, and CPU-feature changes can still
 affect results.
