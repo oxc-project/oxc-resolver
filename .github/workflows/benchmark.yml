@@ -53,17 +53,11 @@ jobs:
           [[ -n $benches ]]
           { echo 'benches<<EOF'; echo "$benches"; echo 'EOF'; } >> "$GITHUB_OUTPUT"
 
-      - name: Count instructions
-        uses: oxc-project/seabed/actions/criterion@3659dee33192a4c5fec502115a762708accd98c7
+      - name: Measure with Seabed
+        uses: oxc-project/seabed/actions/criterion@22c3678805c94e1cc25f24b3ecb4a8a4b5ebbe12
         with:
           benchmarks: ${{ steps.build.outputs.benches }}
-          # Their routines run on rayon's threads, and Seabed counts only the thread that runs the routine.
+          # Their routines run on rayon's threads: inscount counts only the thread that runs the routine,
+          # and rayon's interleaving makes Valgrind's estimates differ from run to run.
           exclude: /multi-thread/
-
-      - name: Estimate cycles
-        uses: oxc-project/seabed/actions/criterion@3659dee33192a4c5fec502115a762708accd98c7
-        with:
-          benchmarks: ${{ steps.build.outputs.benches }}
-          # Rayon's threads interleave differently from run to run under Valgrind, so their estimates don't repeat.
-          exclude: /multi-thread/
-          tool: valgrind
+          tools: inscount valgrind
