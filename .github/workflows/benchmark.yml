@@ -19,8 +19,6 @@ concurrency:
 jobs:
   seabed:
     name: Seabed
-    # Fork PRs get no OIDC token to upload with, so skip them before building.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -54,10 +52,10 @@ jobs:
           { echo 'benches<<EOF'; echo "$benches"; echo 'EOF'; } >> "$GITHUB_OUTPUT"
 
       - name: Measure with Seabed
-        uses: oxc-project/seabed/actions/criterion@22c3678805c94e1cc25f24b3ecb4a8a4b5ebbe12
+        uses: oxc-project/seabed/actions/criterion@e5cf7b2bdb10e717f4cffdea0cbfbd07fd138fa8
         with:
           benchmarks: ${{ steps.build.outputs.benches }}
           # Their routines run on rayon's threads: inscount counts only the thread that runs the routine,
           # and rayon's interleaving makes Valgrind's estimates differ from run to run.
           exclude: /multi-thread/
-          tools: inscount valgrind
+          tools: inscount valgrind memory
