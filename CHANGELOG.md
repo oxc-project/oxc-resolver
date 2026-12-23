@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [11.25.1](https://github.com/oxc-project/oxc-resolver/compare/v11.25.0...v11.25.1) - 2026-12-23
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- keep the link's drive-letter case in symlink targets on Windows ([#1522](https://github.com/oxc-project/oxc-resolver/pull/1522)) (by @shulaoda)
+
+### Contributors
+
+* @renovate[bot]
+* @shulaoda
+* @Boshen
+
 ## [11.25.0](https://github.com/oxc-project/oxc-resolver/compare/v11.24.3...v11.25.0) - 2026-12-03
 
 ### ⚠️ Breaking and behavior changes since 11.24.3
