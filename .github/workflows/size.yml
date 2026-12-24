@@ -1,0 +1,70 @@
+name: Size
+
+permissions: {}
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+    paths: &paths
+      - "src/**"
+      - "napi/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "rust-toolchain.toml"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/actions/pnpm/**"
+      - ".github/workflows/size.yml"
+  push:
+    branches:
+      - main
+    paths: *paths
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.ref_name != 'main' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  seabed:
+    name: Seabed
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # Authenticates the Seabed upload.
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+
+      - uses: oxc-project/setup-rust@4dc431aba28c370e3e1d46d888304ed8fa0b8682 # v1.0.19
+        with:
+          cache-key: size
+          save-cache: ${{ github.ref_name == 'main' }}
+          # std sources for `-Z build-std`, which CI release builds use (see napi/build.mjs).
+          components: rust-src
+
+      - uses: ./.github/actions/pnpm
+
+      - run: rustup target add x86_64-unknown-linux-gnu wasm32-wasip1-threads
+
+      # The same commands as the matching release-napi.yml matrix entries, so the sizes are those of the shipped files.
+      - name: Build x86_64-unknown-linux-gnu
+        run: pnpm build --use-napi-cross --target x86_64-unknown-linux-gnu
+        env:
+          TARGET_CC: clang # for mimalloc
+
+      - name: Build wasm32-wasip1-threads
+        run: pnpm run build:debug --release --target wasm32-wasip1-threads # omit --features allocator
+
+      - name: Measure with Seabed
+        uses: oxc-project/seabed/actions/size@e5cf7b2bdb10e717f4cffdea0cbfbd07fd138fa8
+        with:
+          files: |
+            linux-x64-gnu=napi/resolver.linux-x64-gnu.node
+            wasm32-wasi=napi/resolver.wasm32-wasi.wasm
