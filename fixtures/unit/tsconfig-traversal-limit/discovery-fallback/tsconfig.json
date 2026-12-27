@@ -1,0 +1,4 @@
+{
+  "extends": "./base1.json",
+  "include": ["sub"]
+}

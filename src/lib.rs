@@ -133,6 +133,7 @@ pub struct ResolverImpl {
     cache: Arc<Cache>,
     alias: CompiledAlias,
     fallback: CompiledAlias,
+    tsconfig_traversal_limit: crate::tsconfig_resolver::TsconfigTraversalLimit,
 }
 
 /// Generic implementation of the resolver, parameterized by its [FileSystem] implementation.
@@ -172,7 +173,13 @@ impl<Fs: FileSystem + 'static> ResolverGeneric<Fs> {
             _ => Fs::new(),
         };
         let cache = Arc::new(Cache::new(Arc::new(fs) as Arc<dyn FileSystem>));
-        let inner = ResolverImpl { options, cache, alias, fallback };
+        let inner = ResolverImpl {
+            options,
+            cache,
+            alias,
+            fallback,
+            tsconfig_traversal_limit: crate::tsconfig_resolver::TsconfigTraversalLimit::default(),
+        };
         Self { inner, _marker: std::marker::PhantomData }
     }
 
@@ -181,8 +188,26 @@ impl<Fs: FileSystem + 'static> ResolverGeneric<Fs> {
         let alias = compile_alias(&options.alias);
         let fallback = compile_alias(&options.fallback);
         let cache = Arc::new(Cache::new(Arc::new(file_system) as Arc<dyn FileSystem>));
-        let inner = ResolverImpl { options, cache, alias, fallback };
+        let inner = ResolverImpl {
+            options,
+            cache,
+            alias,
+            fallback,
+            tsconfig_traversal_limit: crate::tsconfig_resolver::TsconfigTraversalLimit::default(),
+        };
         Self { inner, _marker: std::marker::PhantomData }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_tsconfig_traversal_limit(
+        mut self,
+        max_depth: usize,
+        max_work: usize,
+    ) -> Self {
+        self.inner.tsconfig_traversal_limit =
+            crate::tsconfig_resolver::TsconfigTraversalLimit { max_depth, max_work };
+        self
     }
 
     /// Clone the resolver, reusing the underlying cache when tsconfig, package map, and Yarn PnP
@@ -210,9 +235,15 @@ impl<Fs: FileSystem + 'static> ResolverGeneric<Fs> {
                 } else {
                     Arc::new(Cache::new(Arc::clone(&self.inner.cache.fs)))
                 }
-            },
+            }
         };
-        let inner = ResolverImpl { options, cache, alias, fallback };
+        let inner = ResolverImpl {
+            options,
+            cache,
+            alias,
+            fallback,
+            tsconfig_traversal_limit: self.inner.tsconfig_traversal_limit,
+        };
         Self { inner, _marker: std::marker::PhantomData }
     }
 }

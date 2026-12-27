@@ -1,0 +1,4 @@
+{
+  "extends": ["./missing.json", "./broken.json", "./valid-base.json"],
+  "references": [{ "path": "./missing-ref" }]
+}
