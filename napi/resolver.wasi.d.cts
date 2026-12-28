@@ -13,7 +13,9 @@ export declare class ResolverFactory {
    */
   cloneWithOptions(options: NapiResolveOptions): ResolverFactory
   /**
-   * Clear the underlying cache.
+   * Clear the underlying cache. Call this after filesystem changes, including
+   * additions to `node_modules`: a cached listing can cover names that have
+   * not yet been requested.
    *
    * Warning: The caller must ensure that there're no ongoing resolution operations when calling this method. Otherwise, it may cause those operations to return an incorrect result.
    */

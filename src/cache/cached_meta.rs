@@ -42,6 +42,12 @@ impl CachedMeta {
         Self { link: AtomicU8::new(0), followed: AtomicU8::new(0) }
     }
 
+    /// Only enumerate directories already seen by package lookup. Do not
+    /// issue a new probe for a missing, symlinked or unvisited ancestor.
+    pub(super) fn known_directory(&self) -> bool {
+        self.link.load(Ordering::Relaxed) & IS_DIR != 0
+    }
+
     /// Return the cached `lstat` view, or populate it from `f` (an `lstat`) and return that.
     pub fn link_or_init<F: FnOnce() -> Option<FileMetadata>>(&self, f: F) -> Option<FileMetadata> {
         get_or_init(&self.link, f)

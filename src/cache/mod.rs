@@ -1,6 +1,7 @@
 mod cache_impl;
 mod cached_meta;
 mod cached_path;
+mod directory;
 mod hasher;
 mod thread_local;
 

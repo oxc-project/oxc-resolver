@@ -22,6 +22,13 @@ pub trait FileSystem: Send + Sync {
     where
         Self: Sized;
 
+    /// An optional complete listing for ruling out missing children. Leave this
+    /// disabled for virtual filesystems or filesystems with additional aliases.
+    #[doc(hidden)]
+    fn read_directory(&self, _path: &Path) -> Option<fs::ReadDir> {
+        None
+    }
+
     /// See [std::fs::read]
     ///
     /// # Errors
@@ -261,6 +268,35 @@ impl FileSystemOs {
 }
 
 impl FileSystem for FileSystemOs {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn read_directory(&self, path: &Path) -> Option<fs::ReadDir> {
+        #[cfg(feature = "yarn_pnp")]
+        if self.yarn_pnp {
+            return None;
+        }
+
+        // Avoid even opening large directories. Size is only a hint: APFS
+        // typically reports 32 bytes per entry, ext4 at least one block.
+        let max_size = if cfg!(target_os = "macos") { 32 * 32 } else { 4096 };
+        if fs::metadata(path).ok()?.len() > max_size {
+            return None;
+        }
+
+        // Skip virtual mounts and filesystems with aliases absent from readdir
+        // (e.g. FAT short names). Check the mount of this particular directory.
+        let mount = rustix::fs::statfs(path).ok()?;
+        #[cfg(target_os = "macos")]
+        if !mount.f_fstypename.map(i8::cast_unsigned).starts_with(b"apfs\0") {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        // ext2/3/4, XFS, tmpfs
+        if !matches!(mount.f_type, 0xef53 | 0x5846_5342 | 0x0102_1994) {
+            return None;
+        }
+        fs::read_dir(path).ok()
+    }
+
     #[cfg(feature = "yarn_pnp")]
     fn new(yarn_pnp: bool) -> Self {
         Self { pnp_lru: Arc::new(LruZipCache::new(50, pnp::fs::open_zip_via_read_p)), yarn_pnp }

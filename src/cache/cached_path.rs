@@ -27,6 +27,7 @@ pub struct CachedPathImpl {
     /// Cached `(is_file, is_dir)` filesystem metadata packed into one byte. See
     /// [`CachedMeta`] for the encoding and the rationale for skipping `OnceLock`.
     pub meta: CachedMeta,
+    pub(super) directory: super::directory::Directory,
     /// The cache entry of this path's canonical path. A path that is already canonical, the
     /// common case, points at itself. Only the pointer is stored: the canonical path is the key
     /// of the entry it points at, and is computed again should that entry be gone after a cache
@@ -55,6 +56,7 @@ impl CachedPathImpl {
             is_node_modules,
             inside_node_modules,
             meta: CachedMeta::new(),
+            directory: super::directory::Directory::default(),
             canonicalized: OnceLock::new(),
             node_modules: OnceLock::new(),
             package_json: OnceLock::new(),
@@ -233,7 +235,29 @@ impl CachedPath {
     /// Used both to answer `is_file`/`is_dir` for non-symlinks and by canonicalization to decide
     /// whether to follow a symlink — so the two share a single `lstat` syscall per path.
     pub(crate) fn link_metadata(&self, fs: &dyn FileSystem) -> Option<FileMetadata> {
-        self.meta.link_or_init(|| fs.symlink_metadata(&self.path).ok())
+        self.meta.link_or_init(|| {
+            // Only node_modules sees enough repeated package probes to pay for
+            // enumeration. Source directories often see just a few extensions.
+            if self.inside_node_modules
+                && let Some(parent) = self.parent.as_ref().and_then(Weak::upgrade)
+                && parent.is_node_modules
+                && parent.meta.known_directory()
+                && let Some(name) = self.path.file_name()
+            {
+                if parent.directory.excludes(name) {
+                    return None;
+                }
+                return fs
+                    .symlink_metadata(&self.path)
+                    .inspect_err(|err| {
+                        if err.kind() == std::io::ErrorKind::NotFound {
+                            parent.directory.miss(|| fs.read_directory(&parent.path));
+                        }
+                    })
+                    .ok();
+            }
+            fs.symlink_metadata(&self.path).ok()
+        })
     }
 }
 
