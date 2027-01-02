@@ -547,6 +547,12 @@ __metadata:
   languageName: node
   linkType: soft
 
+"linked-same-name@link:./linked-same-name::locator=pnp%40workspace%3A.":
+  version: 0.0.0-use.local
+  resolution: "linked-same-name@link:./linked-same-name::locator=pnp%40workspace%3A."
+  languageName: node
+  linkType: soft
+
 "lodash.zip@npm:^4.2.0":
   version: 4.2.0
   resolution: "lodash.zip@npm:4.2.0"
@@ -716,6 +722,7 @@ __metadata:
     is-odd: "npm:^3.0.1"
     lib: "link:./shared"
     linked-exports: "link:./linked-exports"
+    linked-same-name: "link:./linked-same-name"
     lodash.zip: "npm:^4.2.0"
     pragmatic-drag-and-drop: "npm:@atlaskit/pragmatic-drag-and-drop@^1.5.2"
     preact: "npm:^10.28.2"

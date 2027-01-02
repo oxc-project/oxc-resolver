@@ -263,6 +263,30 @@ fn resolve_exports_of_package_with_another_name() {
     // A path outside the package is not looked up in its `exports`
     assert_eq!(resolve("linked-exports/../shared/lib.js"), Ok(fixture.join("shared/lib.js")));
 
+    // A package with the same name enforces its `exports`, for the normalized subpath only: this
+    // is not the export `./x/*`.
+    assert_eq!(
+        resolve("linked-same-name/x/file"),
+        Ok(fixture.join("linked-same-name/lib/valid.js"))
+    );
+    for specifier in ["linked-same-name/unexported", "linked-same-name/x/../unexported"] {
+        assert!(
+            matches!(
+                resolve(specifier),
+                Err(ResolveError::PackagePathNotExported { subpath, .. }) if subpath == "./unexported"
+            ),
+            "{specifier}"
+        );
+    }
+
+    // A directory is looked for, and the export is a file
+    let context_resolver =
+        resolver.clone_with_options(ResolveOptions { resolve_to_context: true, ..options.clone() });
+    assert_eq!(
+        context_resolver.resolve(&fixture, "linked-exports/valid").map(|r| r.full_path()),
+        Ok(package.join("valid"))
+    );
+
     // An export matches, but its target is missing
     assert_eq!(
         resolve("linked-exports/missing"),
@@ -336,6 +360,9 @@ fn failed_exports_do_not_change_the_file_lookup() {
         ("linked-exports/candidates", None, None),
         ("linked-exports/candidates?query#input", Some("?query"), Some("#input")),
         ("linked-exports/fragment#input", None, Some("#input")),
+        // There is a file `valid.js` too
+        ("linked-exports/valid#input", None, Some("#input")),
+        ("linked-exports/valid?query#input", Some("?query"), Some("#input")),
     ] {
         let resolution = resolver.resolve(&fixture, specifier).unwrap();
         assert_eq!(resolution.path(), package.join("lib/valid.js"), "{specifier}");

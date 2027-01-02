@@ -1331,20 +1331,18 @@ impl ResolverImpl {
 
                 let (_, package_subpath) = Self::parse_package_specifier(specifier);
 
-                // `load_package_self` skips the `exports` of an alias or git dependency, whose
-                // `name` differs, and goes on to the `browser` field, which an export precedes.
-                // For a package with the same `name`, it reports a subpath that is not exported.
                 if let Some(path) =
                     self.load_pnp_package_exports(&path, specifier, package_subpath, tsconfig, ctx)?
                 {
                     return Ok(Some(path));
                 }
 
-                let export_resolution =
-                    self.load_package_self(&cached_path, specifier, tsconfig, ctx)?;
-                // can be found in pnp cached folder
-                if export_resolution.is_some() {
-                    return Ok(export_resolution);
+                if let Some(package_json) =
+                    self.cache.find_package_json(&cached_path, &self.options, ctx)?
+                    && let Some(path) =
+                        self.load_browser_field(&cached_path, Some(specifier), &package_json, ctx)?
+                {
+                    return Ok(Some(path));
                 }
 
                 // symbol linked package doesn't have node_modules structure
@@ -1381,9 +1379,18 @@ impl ResolverImpl {
                 }
 
                 // try as file or directory `path` in the pnp folder
+                // The request is parsed already. Parsing it again would take a `#` that is tried as
+                // part of the path for a fragment, and find a file before `exports` is asked for
+                // the request without the fragment.
                 let cached_path = self.cache.value(&path);
-                let Ok(inner_resolution) = self.require(&cached_path, &inner_request, None, ctx)
-                else {
+                ctx.test_for_infinite_recursion()?;
+                let Ok(inner_resolution) = self.require_without_parse(
+                    &cached_path,
+                    &inner_request,
+                    &inner_request,
+                    None,
+                    ctx,
+                ) else {
                     return Err(ResolveError::NotFound(specifier.to_string()));
                 };
 
@@ -1397,9 +1404,10 @@ impl ResolverImpl {
 
     /// LOAD_PACKAGE_EXPORTS for the package directory PnP resolved to.
     ///
-    /// Unlike [Self::load_package_exports], a subpath that is not exported is `None`, so that
-    /// files outside the `exports` of an alias keep resolving. An export that matches is final:
-    /// its target being invalid or missing is an error, as it is in Yarn.
+    /// An export that matches is final: its target being invalid or missing is an error, as it is
+    /// in Yarn. A subpath that is not exported is an error only for a package installed under its
+    /// own `name`. For an alias or git dependency it is `None`, so that files outside `exports`
+    /// keep resolving.
     #[cfg(feature = "yarn_pnp")]
     fn load_pnp_package_exports(
         &self,
@@ -1419,6 +1427,9 @@ impl ResolverImpl {
             return Ok(None);
         };
         let dot_subpath = Self::dot_subpath(&subpath);
+        let is_same_name = package_json
+            .name()
+            .is_some_and(|name| Self::strip_package_name(specifier, name).is_some());
         let state = ctx.request_state();
         // Only matching can report that the subpath is not exported. The same error from loading
         // the target is about another package, e.g. one the `browser` field redirects to.
@@ -1429,9 +1440,17 @@ impl ResolverImpl {
             tsconfig,
             ctx,
         ) {
-            Ok(Some(path)) => self.resolve_esm_match(specifier, &path, tsconfig, ctx),
-            Ok(None) | Err(ResolveError::PackagePathNotExported { .. }) => Ok(None),
-            Err(err) => Err(err),
+            Ok(Some(path)) => match self.resolve_esm_match(specifier, &path, tsconfig, ctx) {
+                // The export is a file and a directory is looked for, which Yarn has no notion of.
+                Err(ResolveError::NotFound(_))
+                    if self.options.resolve_to_context && !is_same_name =>
+                {
+                    Ok(None)
+                }
+                result => result,
+            },
+            Err(ResolveError::PackagePathNotExported { .. }) if !is_same_name => Ok(None),
+            result => result,
         };
         // The file lookup, or `fallback` after an error, goes on with the request as it was.
         if !matches!(result, Ok(Some(_))) {

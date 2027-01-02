@@ -14,6 +14,7 @@
     "is-odd": "^3.0.1",
     "lib": "link:./shared",
     "linked-exports": "link:./linked-exports",
+    "linked-same-name": "link:./linked-same-name",
     "lodash.zip": "^4.2.0",
     "pragmatic-drag-and-drop": "npm:@atlaskit/pragmatic-drag-and-drop@^1.5.2",
     "preact": "^10.28.2"

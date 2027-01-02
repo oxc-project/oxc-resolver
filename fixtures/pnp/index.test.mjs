@@ -34,14 +34,20 @@ test('linked package with exports and another name', () => {
     'aliased-pathe/',
     'preact//devtools',
     'preact/',
+    'linked-same-name/x/file',
   ]) {
     const resolution = resolver.sync(directory, specifier)
     assert.strictEqual(resolution.path, pnpapi.resolveRequest(specifier, directory), specifier)
   }
 
-  // An export that matches is final, even though a file is named like the subpath
-  for (const subpath of ['missing', 'invalid']) {
-    const specifier = `linked-exports/${subpath}`
+  // An export that matches is final, even though a file is named like the subpath.
+  // A package installed under its own name does not fall back to files either.
+  for (const specifier of [
+    'linked-exports/missing',
+    'linked-exports/invalid',
+    'linked-same-name/unexported',
+    'linked-same-name/x/../unexported',
+  ]) {
     assert.throws(() => pnpapi.resolveRequest(specifier, directory))
     const resolution = resolver.sync(directory, specifier)
     assert.ok(resolution.error)
