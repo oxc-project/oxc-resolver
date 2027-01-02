@@ -83,25 +83,26 @@ impl FileMatcher {
         }
     }
 
-    /// How `path`, an absolute path with `/` separators, matches.
+    /// How `file` matches.
     ///
     /// [FileMatch::Relaxed] is only looked for when `relaxed` is set.
-    pub fn file_match(&self, path: &str, relaxed: bool) -> FileMatch {
+    pub fn file_match(&self, file: &FilePath, relaxed: bool) -> FileMatch {
+        let path = &*file.path;
         // A file in `files` is listed whatever `include` and `exclude` say.
         if self.files.iter().any(|file| strings_equal(file, path)) {
             return FileMatch::Exact;
         }
-        let kind = self.file_kind(path);
-        if kind == FileKind::NotCompiled && !relaxed {
+        let may_be_listed = match file.kind {
+            FileKind::TypeScript | FileKind::Other => true,
+            FileKind::JavaScript => self.allow_js,
+            FileKind::NoExtension => false,
+        };
+        if !may_be_listed && !relaxed {
             return FileMatch::None;
         }
         let mut included = FileMatch::None;
         for pattern in &self.include {
-            let listed = match kind {
-                FileKind::Compiled => true,
-                FileKind::NotCompiled => false,
-                FileKind::Other => pattern.names_extension,
-            };
+            let listed = may_be_listed && (file.kind != FileKind::Other || pattern.names_extension);
             if listed && pattern.matches(path, Usage::Files) {
                 included = FileMatch::Exact;
                 break;
@@ -117,25 +118,36 @@ impl FileMatcher {
         }
         included
     }
+}
 
-    fn file_kind(&self, path: &str) -> FileKind {
-        match Path::new(path).extension().and_then(|extension| extension.to_str()) {
-            Some("ts" | "tsx" | "mts" | "cts") => FileKind::Compiled,
-            Some("js" | "jsx" | "mjs" | "cjs") if self.allow_js => FileKind::Compiled,
-            Some("js" | "jsx" | "mjs" | "cjs") | None => FileKind::NotCompiled,
+/// A file to look up in tsconfigs.
+pub struct FilePath<'a> {
+    /// The absolute path, normalized and with `/` separators.
+    path: Cow<'a, str>,
+    kind: FileKind,
+}
+
+impl<'a> FilePath<'a> {
+    pub fn new(path: &'a Path) -> Self {
+        let path = to_forward_slashes(path.to_string_lossy());
+        let kind = match Path::new(&*path).extension().and_then(|extension| extension.to_str()) {
+            Some("ts" | "tsx" | "mts" | "cts") => FileKind::TypeScript,
+            Some("js" | "jsx" | "mjs" | "cjs") => FileKind::JavaScript,
+            None => FileKind::NoExtension,
             Some(_) => FileKind::Other,
-        }
+        };
+        Self { path, kind }
     }
 }
 
-/// What a file is to a tsconfig, going by its extension.
+/// What kind of file it is, going by its extension.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FileKind {
-    /// TypeScript looks for the file: a TypeScript file, or a JavaScript file with `allowJs`.
-    Compiled,
-    /// A JavaScript file without `allowJs`, or a path without an extension, which is a
-    /// directory more often than a file. `include` never lists it.
-    NotCompiled,
+    TypeScript,
+    /// TypeScript looks for it only with `allowJs`.
+    JavaScript,
+    /// A directory more often than a file. `include` never lists it.
+    NoExtension,
     /// Any other file, a `.vue` file for example. TypeScript does not look for it. As a
     /// deliberate difference, `include` lists it when a pattern names its extension, which
     /// `src/**/*.vue` does and `src/**/*` does not (#1213).
@@ -159,6 +171,8 @@ enum Usage {
 #[derive(Clone, Debug)]
 struct Pattern {
     components: Box<[Component]>,
+    /// What every path that matches begins with: the names before the first wildcard.
+    root: Box<str>,
     /// Whether the pattern spells out how the names of the files it matches end, as `*.vue`
     /// and `App.vue` do and `*` does not.
     names_extension: bool,
@@ -245,12 +259,18 @@ impl Pattern {
             }
             Some(Component::DoubleAsterisk) | None => false,
         };
-        Some(Self { components: components.into(), names_extension })
+        let root = components.iter().map_while(|component| match component {
+            Component::Literal(name) => Some(&**name),
+            Component::Wildcard { .. } | Component::DoubleAsterisk => None,
+        });
+        let root = root.collect::<Vec<_>>().join("/").into();
+        Some(Self { components: components.into(), root, names_extension })
     }
 
     /// MATCH_PATH
     fn matches(&self, path: &str, usage: Usage) -> bool {
-        self.matches_from(path, 0, 0, usage)
+        // Most patterns are for another directory, which one comparison tells.
+        starts_with(path, &self.root) && self.matches_from(path, 0, 0, usage)
     }
 
     /// MATCH_PATH_INNER: whether the components from `index` on match `path` from `offset` on.
@@ -452,6 +472,17 @@ fn strings_equal(a: &str, b: &str) -> bool {
     }
     let mut b = b.chars();
     a.chars().all(|a| b.next().is_some_and(|b| chars_equal(a, b))) && b.next().is_none()
+}
+
+/// Whether `path` begins with `root`. It can be `true` by mistake when case does not count.
+fn starts_with(path: &str, root: &str) -> bool {
+    if CASE_SENSITIVE {
+        return path.starts_with(root);
+    }
+    // Outside of ASCII, names of different lengths can be equal.
+    !path.is_ascii()
+        || !root.is_ascii()
+        || path.get(..root.len()).is_some_and(|start| start.eq_ignore_ascii_case(root))
 }
 
 /// Whether two characters are the same when case does not count.

@@ -19,7 +19,8 @@ use crate::{
     path::{PathUtil, is_path_relative},
     replace_bom_with_whitespace,
     tsconfig_matcher::{
-        FileMatch, FileMatcher, invalid_dot_dot_after_recursive_wildcard, to_forward_slashes,
+        FileMatch, FileMatcher, FilePath, invalid_dot_dot_after_recursive_wildcard,
+        to_forward_slashes,
     },
 };
 
@@ -1010,8 +1011,8 @@ enum Ownership {
 /// what that references: such a file belongs with the project around it, not with a tsconfig
 /// further up that happens to cover the whole directory tree.
 pub struct OwnerSearch<'a> {
-    /// The file to find the owner of, with `/` separators.
-    path: Cow<'a, str>,
+    /// The file to find the owner of.
+    file: FilePath<'a>,
     /// Loads the tsconfig at a path, with its references.
     load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
     /// Whether the tsconfigs searched next are also asked if they would list the file.
@@ -1033,7 +1034,7 @@ impl<'a> OwnerSearch<'a> {
         load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
     ) -> Self {
         Self {
-            path: to_forward_slashes(path.to_string_lossy()),
+            file: FilePath::new(path),
             load,
             relaxed,
             shared: Vec::new(),
@@ -1050,7 +1051,7 @@ impl<'a> OwnerSearch<'a> {
         // the tsconfigs in `references_resolved` are all there is to see.
         let references = tsconfig.referenced_tsconfigs();
         for current in std::iter::once(tsconfig).chain(references) {
-            let file_match = current.file_match(&self.path, self.relaxed);
+            let file_match = current.file_match(&self.file, self.relaxed);
             if file_match == FileMatch::None
                 || self.shared.iter().any(|shared| shared.path() == current.path())
             {
@@ -1088,7 +1089,7 @@ impl<'a> OwnerSearch<'a> {
     fn ownership(&self, tsconfig: &Arc<TsConfig>, file_match: FileMatch) -> Ownership {
         let relaxed = file_match == FileMatch::Relaxed;
         let matches_file =
-            |tsconfig: &TsConfig| tsconfig.file_match(&self.path, relaxed) >= file_match;
+            |tsconfig: &TsConfig| tsconfig.file_match(&self.file, relaxed) >= file_match;
         let shared = if tsconfig.in_reference_cycle {
             self.any_referenced_tsconfig_in_cycle(tsconfig, matches_file)
         } else {
@@ -1132,8 +1133,8 @@ impl TsConfig {
     /// `exclude` of this tsconfig.
     ///
     /// [FileMatch::Relaxed] is only looked for when `relaxed` is set.
-    fn file_match(&self, path: &str, relaxed: bool) -> FileMatch {
-        self.file_matcher().file_match(path, relaxed)
+    fn file_match(&self, file: &FilePath, relaxed: bool) -> FileMatch {
+        self.file_matcher().file_match(file, relaxed)
     }
 
     /// `files`, `include` and `exclude`, compiled when a file is first matched.
