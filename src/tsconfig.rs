@@ -389,6 +389,11 @@ impl TsConfig {
         }
         let canonical_directory = canonical_path.parent().unwrap();
         tsconfig.compiler_options.paths_dir = canonical_directory.to_path_buf();
+        tsconfig.compiler_options.paths_have_template = tsconfig
+            .compiler_options
+            .paths
+            .as_ref()
+            .is_some_and(|paths| paths.values().flatten().any(|path| is_template_path(path)));
         tsconfig.compiler_options.paths_base =
             tsconfig.compiler_options.base_url.as_ref().map_or_else(
                 || canonical_directory.to_path_buf(),
@@ -639,6 +644,7 @@ impl TsConfig {
         }
         if inherit!(paths) {
             compiler_options.paths_dir.clone_from(&base.paths_dir);
+            compiler_options.paths_have_template = base.paths_have_template;
         }
 
         inherit!(experimental_decorators);
@@ -737,11 +743,10 @@ impl TsConfig {
         // Build `tsconfig.compilerOptions.paths`, or reuse the build of another tsconfig that
         // inherits the same `paths`.
         if let Some(declared) = self.compiler_options.paths.take() {
-            let has_template = declared.values().flatten().any(|path| is_template_path(path));
             let (paths, compiled_paths) = built_paths.get_or_build(BuiltPathsKey {
                 declared,
                 paths_base: self.compiler_options.paths_base.clone(),
-                config_dir: has_template.then_some(config_dir),
+                config_dir: self.compiler_options.paths_have_template.then_some(config_dir),
             });
             self.compiler_options.paths = Some(paths);
             self.compiler_options.compiled_paths = Some(compiled_paths);
@@ -875,6 +880,11 @@ pub struct CompilerOptions {
     /// Shared between the tsconfigs that inherit the same `paths` through `extends`.
     #[serde(default, deserialize_with = "deserialize_paths")]
     pub paths: Option<Arc<CompilerOptionsPathsMap>>,
+
+    /// Whether a target in `paths` uses `${configDir}`. It is inherited together with `paths`,
+    /// which can be large and is shared by every tsconfig that extends the one declaring it.
+    #[serde(skip)]
+    paths_have_template: bool,
 
     /// Pre-compiled wildcard path aliases for faster runtime matching.
     #[serde(skip)]
