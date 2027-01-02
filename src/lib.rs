@@ -1331,9 +1331,14 @@ impl ResolverImpl {
 
                 let (_, package_subpath) = Self::parse_package_specifier(specifier);
 
-                if let Some(path) =
-                    self.load_pnp_package_exports(&path, specifier, package_subpath, tsconfig, ctx)?
-                {
+                if let Some(path) = self.load_pnp_package_exports(
+                    pnp_manifest,
+                    &path,
+                    specifier,
+                    package_subpath,
+                    tsconfig,
+                    ctx,
+                )? {
                     return Ok(Some(path));
                 }
 
@@ -1411,6 +1416,7 @@ impl ResolverImpl {
     #[cfg(feature = "yarn_pnp")]
     fn load_pnp_package_exports(
         &self,
+        manifest: &pnp::Manifest,
         package_path: &Path,
         specifier: &str,
         subpath: &str,
@@ -1419,17 +1425,21 @@ impl ResolverImpl {
     ) -> ResolveResult {
         // `as_path` trims PnP's trailing slash so the `package.json` is found.
         let package_url = self.cache.value(package_path.components().as_path());
+        let is_same_name = self
+            .cache
+            .get_package_json(&package_url, &self.options, ctx)?
+            .as_ref()
+            .and_then(|package_json| package_json.name())
+            .is_some_and(|name| Self::strip_package_name(specifier, name).is_some());
+        let Some((package_url, subpath)) = self.find_pnp_package(manifest, package_url, subpath)
+        else {
+            return Ok(None);
+        };
         let Some(package_json) = self.cache.get_package_json(&package_url, &self.options, ctx)?
         else {
             return Ok(None);
         };
-        let Some(subpath) = Self::normalize_pnp_subpath(&package_url, subpath) else {
-            return Ok(None);
-        };
         let dot_subpath = Self::dot_subpath(&subpath);
-        let is_same_name = package_json
-            .name()
-            .is_some_and(|name| Self::strip_package_name(specifier, name).is_some());
         let state = ctx.request_state();
         // Only matching can report that the subpath is not exported. The same error from loading
         // the target is about another package, e.g. one the `browser` field redirects to.
@@ -1459,33 +1469,62 @@ impl ResolverImpl {
         result
     }
 
+    /// The package that owns `package_url` joined with `subpath`, and the subpath in it.
+    ///
+    /// That is another package when `..` leaves the one at `package_url`.
+    #[cfg(feature = "yarn_pnp")]
+    fn find_pnp_package<'s>(
+        &self,
+        manifest: &pnp::Manifest,
+        package_url: CachedPath,
+        subpath: &'s str,
+    ) -> Option<(CachedPath, Cow<'s, str>)> {
+        if let Some(subpath) = Self::normalize_pnp_subpath(package_url.path(), subpath) {
+            return Some((package_url, subpath));
+        }
+        // `pnp::find_locator` does not know linked packages, which Yarn takes into account here.
+        let path = package_url.path().normalize_with(subpath.trim_start_matches('/'));
+        let owner = manifest
+            .package_registry_data
+            .values()
+            .flat_map(|references| references.values())
+            .map(|package| package.package_location.components().as_path())
+            .filter(|location| path.starts_with(location))
+            .max_by_key(|location| location.components().count())?;
+        let subpath = Self::pnp_subpath(owner, &path, subpath.ends_with('/'))?;
+        Some((self.cache.value(owner), Cow::Owned(subpath)))
+    }
+
     /// Yarn joins the subpath to the package directory before it reads `exports`, which resolves
-    /// empty, `.` and `..` segments. A trailing slash is kept, except for the package itself.
+    /// empty, `.` and `..` segments.
     ///
     /// Returns `None` for a path outside the package.
     #[cfg(feature = "yarn_pnp")]
-    fn normalize_pnp_subpath<'s>(
-        package_url: &CachedPath,
-        subpath: &'s str,
-    ) -> Option<Cow<'s, str>> {
+    fn normalize_pnp_subpath<'s>(package_path: &Path, subpath: &'s str) -> Option<Cow<'s, str>> {
         if !subpath.split('/').skip(1).any(|segment| matches!(segment, "" | "." | "..")) {
             return Some(Cow::Borrowed(subpath));
         }
-        let package_path = package_url.path();
         let inner = subpath.trim_start_matches('/');
         if inner.is_empty() {
             return Some(Cow::Borrowed(""));
         }
         let path = package_path.normalize_with(inner);
-        let mut normalized = String::with_capacity(subpath.len());
+        Self::pnp_subpath(package_path, &path, subpath.ends_with('/')).map(Cow::Owned)
+    }
+
+    /// The subpath of the normalized `path` in a package. A trailing slash is kept, except for
+    /// the package itself.
+    #[cfg(feature = "yarn_pnp")]
+    fn pnp_subpath(package_path: &Path, path: &Path, trailing_slash: bool) -> Option<String> {
+        let mut subpath = String::new();
         for component in path.strip_prefix(package_path).ok()?.components() {
-            normalized.push('/');
-            normalized.push_str(component.as_os_str().to_str()?);
+            subpath.push('/');
+            subpath.push_str(component.as_os_str().to_str()?);
         }
-        if !normalized.is_empty() && subpath.ends_with('/') {
-            normalized.push('/');
+        if trailing_slash && !subpath.is_empty() {
+            subpath.push('/');
         }
-        Some(Cow::Owned(normalized))
+        Some(subpath)
     }
 
     fn get_module_directory(
@@ -1563,6 +1602,19 @@ impl ResolverImpl {
             // Note: The subpath is not prepended with a dot on purpose
             // because `package_exports_resolve` matches subpath without the leading dot.
             let package_url = self.cache.value(package_json.path.parent().unwrap());
+            #[cfg(feature = "yarn_pnp")]
+            let normalized;
+            #[cfg(feature = "yarn_pnp")]
+            let subpath = if self.options.yarn_pnp {
+                normalized = Self::normalize_pnp_subpath(package_url.path(), subpath);
+                let Some(subpath) = &normalized else {
+                    // Outside this package, `load_pnp` finds the one it is in.
+                    return Ok(None);
+                };
+                subpath.as_ref()
+            } else {
+                subpath
+            };
             let dot_subpath = Self::dot_subpath(subpath);
             if let Some(cached_path) = self.package_exports_resolve_fields(
                 &package_url,

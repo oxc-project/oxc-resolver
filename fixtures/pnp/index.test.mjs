@@ -35,6 +35,8 @@ test('linked package with exports and another name', () => {
     'preact//devtools',
     'preact/',
     'linked-same-name/x/file',
+    'linked-same-name/../linked-exports/valid',
+    'linked-same-name/../shared/lib.js',
   ]) {
     const resolution = resolver.sync(directory, specifier)
     assert.strictEqual(resolution.path, pnpapi.resolveRequest(specifier, directory), specifier)
@@ -47,6 +49,8 @@ test('linked package with exports and another name', () => {
     'linked-exports/invalid',
     'linked-same-name/unexported',
     'linked-same-name/x/../unexported',
+    'linked-same-name/../linked-exports/missing',
+    'linked-same-name/../linked-exports/main.js',
   ]) {
     assert.throws(() => pnpapi.resolveRequest(specifier, directory))
     const resolution = resolver.sync(directory, specifier)

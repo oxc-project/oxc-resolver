@@ -241,44 +241,6 @@ fn resolve_exports_of_package_with_another_name() {
 
     assert_eq!(resolve("linked-exports/valid"), Ok(package.join("lib/valid.js")));
 
-    // Yarn normalizes the subpath before it reads `exports`
-    for specifier in [
-        "linked-exports//valid",
-        "linked-exports/./valid",
-        "linked-exports/valid/.",
-        "linked-exports/x/../valid",
-        "linked-exports/../linked-exports/valid",
-    ] {
-        assert_eq!(resolve(specifier), Ok(package.join("lib/valid.js")), "{specifier}");
-    }
-    for (specifier, normalized) in [
-        ("preact/", "preact"),
-        ("preact//", "preact"),
-        ("preact/x/..", "preact"),
-        ("preact//devtools", "preact/devtools"),
-    ] {
-        let expected = resolve(normalized).unwrap();
-        assert_eq!(resolve(specifier), Ok(expected), "{specifier}");
-    }
-    // A path outside the package is not looked up in its `exports`
-    assert_eq!(resolve("linked-exports/../shared/lib.js"), Ok(fixture.join("shared/lib.js")));
-
-    // A package with the same name enforces its `exports`, for the normalized subpath only: this
-    // is not the export `./x/*`.
-    assert_eq!(
-        resolve("linked-same-name/x/file"),
-        Ok(fixture.join("linked-same-name/lib/valid.js"))
-    );
-    for specifier in ["linked-same-name/unexported", "linked-same-name/x/../unexported"] {
-        assert!(
-            matches!(
-                resolve(specifier),
-                Err(ResolveError::PackagePathNotExported { subpath, .. }) if subpath == "./unexported"
-            ),
-            "{specifier}"
-        );
-    }
-
     // A directory is looked for, and the export is a file
     let context_resolver =
         resolver.clone_with_options(ResolveOptions { resolve_to_context: true, ..options.clone() });
@@ -327,6 +289,88 @@ fn resolve_exports_of_package_with_another_name() {
     assert_eq!(
         browser_resolver.resolve(&fixture, "linked-exports/unexported").map(|r| r.full_path()),
         Ok(package.join("browser.js"))
+    );
+}
+
+#[test]
+fn exports_match_the_normalized_subpath() {
+    let fixture = super::fixture_root().join("pnp");
+    let package = fixture.join("linked-exports");
+
+    let resolver = Resolver::new(ResolveOptions {
+        cwd: Some(fixture.clone()),
+        yarn_pnp: true,
+        condition_names: vec!["node".into(), "require".into()],
+        ..ResolveOptions::default()
+    });
+    let resolve = |specifier: &str| resolver.resolve(&fixture, specifier).map(|r| r.full_path());
+
+    // Yarn normalizes the subpath before it reads `exports`
+    for specifier in [
+        "linked-exports//valid",
+        "linked-exports/./valid",
+        "linked-exports/valid/.",
+        "linked-exports/x/../valid",
+        "linked-exports/../linked-exports/valid",
+    ] {
+        assert_eq!(resolve(specifier), Ok(package.join("lib/valid.js")), "{specifier}");
+    }
+    for (specifier, normalized) in [
+        ("preact/", "preact"),
+        ("preact//", "preact"),
+        ("preact/x/..", "preact"),
+        ("preact//devtools", "preact/devtools"),
+    ] {
+        let expected = resolve(normalized).unwrap();
+        assert_eq!(resolve(specifier), Ok(expected), "{specifier}");
+    }
+    // A path outside the package is not looked up in its `exports`
+    assert_eq!(resolve("linked-exports/../shared/lib.js"), Ok(fixture.join("shared/lib.js")));
+
+    // A package with the same name enforces its `exports`, for the normalized subpath only: this
+    // is not the export `./x/*`.
+    assert_eq!(
+        resolve("linked-same-name/x/file"),
+        Ok(fixture.join("linked-same-name/lib/valid.js"))
+    );
+    for specifier in ["linked-same-name/unexported", "linked-same-name/x/../unexported"] {
+        assert!(
+            matches!(
+                resolve(specifier),
+                Err(ResolveError::PackagePathNotExported { subpath, .. }) if subpath == "./unexported"
+            ),
+            "{specifier}"
+        );
+    }
+
+    // `..` leads to another package, whose `exports` apply
+    for specifier in ["linked-same-name/../linked-exports/valid", "lib/../linked-exports/valid"] {
+        assert_eq!(resolve(specifier), Ok(package.join("lib/valid.js")), "{specifier}");
+    }
+    assert_eq!(
+        resolve("linked-same-name/../linked-exports/missing"),
+        Err(NotFound("linked-same-name/../linked-exports/missing".to_string()))
+    );
+    assert!(matches!(
+        resolve("linked-same-name/../linked-exports/main.js"),
+        Err(ResolveError::PackagePathNotExported { .. })
+    ));
+    assert_eq!(resolve("linked-same-name/../shared/lib.js"), Ok(fixture.join("shared/lib.js")));
+
+    // A package that refers to itself
+    let same_name = fixture.join("linked-same-name");
+    let resolve_self =
+        |specifier: &str| resolver.resolve(&same_name, specifier).map(|r| r.full_path());
+    for specifier in ["linked-same-name/x/file", "linked-same-name//x/file"] {
+        assert_eq!(resolve_self(specifier), Ok(same_name.join("lib/valid.js")), "{specifier}");
+    }
+    assert!(matches!(
+        resolve_self("linked-same-name/x/../unexported"),
+        Err(ResolveError::PackagePathNotExported { .. })
+    ));
+    assert_eq!(
+        resolve_self("linked-same-name/../linked-exports/valid"),
+        Ok(package.join("lib/valid.js"))
     );
 }
 
