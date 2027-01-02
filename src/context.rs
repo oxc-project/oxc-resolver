@@ -9,6 +9,7 @@ use crate::{
 };
 
 #[derive(Debug, Default, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "independent flags of one resolve")]
 pub struct ResolveContext {
     pub fully_specified: bool,
 
@@ -34,6 +35,10 @@ pub struct ResolveContext {
 
     /// Matching an "imports" key that can end with the query or fragment of the request.
     pub imports_postfix: bool,
+
+    /// Whether the last matched target of "exports" or "imports" ends with a slash, which its
+    /// normalized path does not keep.
+    pub is_directory_target: bool,
 
     /// `customConditions` and `moduleSuffixes` of the tsconfig the resolve started with.
     ///

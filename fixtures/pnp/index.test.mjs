@@ -31,6 +31,7 @@ test('linked package with exports and another name', () => {
     'linked-exports/x/../valid',
     'linked-exports/../linked-exports/valid',
     'linked-exports/../shared/lib.js',
+    'linked-exports/entry',
     'aliased-pathe/',
     'preact//devtools',
     'preact/',
@@ -50,6 +51,7 @@ test('linked package with exports and another name', () => {
   for (const specifier of [
     'linked-exports/missing',
     'linked-exports/invalid',
+    'linked-exports/entry-file',
     'linked-same-name/unexported',
     'linked-same-name/x/../unexported',
     'linked-same-name/../linked-exports/missing',

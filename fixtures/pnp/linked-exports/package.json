@@ -23,6 +23,8 @@
     "./fragment": "./lib/valid.js",
     "./fragment#input": "./lib/missing.js?failed",
     "./shim": "./shim/index.js",
-    "./shim#input": "./shim-missing/index.js"
+    "./shim#input": "./shim-missing/index.js",
+    "./entry": "./entry/",
+    "./entry-file": "./main/"
   }
 }

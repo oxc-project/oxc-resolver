@@ -3,7 +3,7 @@
 //! enhanced_resolve's test <https://github.com/webpack/enhanced-resolve/blob/main/test/pnp.test.js>
 //! cannot be ported over because it uses mocks on `pnpApi` provided by the runtime.
 
-use std::fs;
+use std::{fs, path::Path};
 
 use crate::{AliasValue, ResolveError, ResolveError::NotFound, ResolveOptions, Resolver};
 
@@ -243,6 +243,13 @@ fn resolve_exports_of_package_with_another_name() {
 
     assert_eq!(resolve("linked-exports/valid"), Ok(package.join("lib/valid.js")));
 
+    // The targets `./entry/` and `./main/` are directories, not `entry.js` and `main.js`
+    assert_eq!(resolve("linked-exports/entry"), Ok(package.join("entry/index.js")));
+    assert_eq!(
+        resolve("linked-exports/entry-file"),
+        Err(NotFound("linked-exports/entry-file".to_string()))
+    );
+
     // A directory is looked for, and the export is a file
     let context_resolver =
         resolver.clone_with_options(ResolveOptions { resolve_to_context: true, ..options.clone() });
@@ -433,13 +440,10 @@ fn exports_of_the_package_a_path_leads_to() {
     );
 }
 
-#[test]
-fn nested_workspace_of_a_project_in_node_modules() {
+/// Copies the workspace `outer`, `inner` in it and the manifest, whose locations are relative.
+fn copy_nested_workspaces(project: &Path) -> Resolver {
     let fixture = super::fixture_root().join("pnp");
-    let root = std::env::temp_dir().join(format!("oxc-resolver-pnp-{}", std::process::id()));
-    let project = root.join("node_modules/project");
     fs::create_dir_all(project.join("outer/inner")).unwrap();
-    // The locations in the manifest are relative to it
     for file in [
         ".pnp.cjs",
         "outer/package.json",
@@ -449,19 +453,38 @@ fn nested_workspace_of_a_project_in_node_modules() {
     ] {
         fs::copy(fixture.join(file), project.join(file)).unwrap();
     }
-
-    let resolver = Resolver::new(ResolveOptions {
-        cwd: Some(project.clone()),
+    Resolver::new(ResolveOptions {
+        cwd: Some(project.to_path_buf()),
         yarn_pnp: true,
         ..ResolveOptions::default()
-    });
-    let resolution = resolver.resolve(&project, "outer/inner/feature").map(|r| r.full_path());
+    })
+}
+
+#[test]
+fn nested_workspaces_of_other_projects() {
+    let root = std::env::temp_dir().join(format!("oxc-resolver-pnp-{}", std::process::id()));
+    let resolve = |resolver: &Resolver, project: &Path, specifier: &str| {
+        resolver.resolve(project, specifier).map(|r| r.full_path())
+    };
+
+    // The project itself is in `node_modules`
+    let project = root.join("node_modules/project");
+    let resolver = copy_nested_workspaces(&project);
+    let in_node_modules = resolve(&resolver, &project, "outer/inner/feature");
     // This file exists, but is in no package of the project
     fs::write(root.join("node_modules/outside.js"), "").unwrap();
-    let outside = resolver.resolve(&project, "outer/../../outside.js").map(|r| r.full_path());
+    let outside = resolve(&resolver, &project, "outer/../../outside.js");
+
+    // `outer/package.json` is invalid. It is not the one of the package that the path is in.
+    let project = root.join("project");
+    let resolver = copy_nested_workspaces(&project);
+    fs::write(project.join("outer/package.json"), "{").unwrap();
+    let invalid_outer = resolve(&resolver, &project, "outer/inner/feature");
+
     fs::remove_dir_all(&root).unwrap();
-    let path = resolution.unwrap();
-    assert!(path.ends_with("outer/inner/from-inner.js"), "{}", path.display());
+    for path in [in_node_modules.unwrap(), invalid_outer.unwrap()] {
+        assert!(path.ends_with("outer/inner/from-inner.js"), "{}", path.display());
+    }
     assert_eq!(outside, Err(NotFound("outer/../../outside.js".to_string())));
 }
 

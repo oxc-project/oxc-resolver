@@ -1342,8 +1342,9 @@ impl ResolverImpl {
                     return Ok(Some(path));
                 }
 
-                if let Some(package_json) =
-                    self.cache.find_package_json(&cached_path, &self.options, ctx)?
+                if !self.options.alias_fields.is_empty()
+                    && let Some(package_json) =
+                        self.cache.find_package_json(&cached_path, &self.options, ctx)?
                     && let Some(path) =
                         self.load_browser_field(&cached_path, Some(specifier), &package_json, ctx)?
                 {
@@ -1425,12 +1426,6 @@ impl ResolverImpl {
     ) -> ResolveResult {
         // `as_path` trims PnP's trailing slash so the `package.json` is found.
         let package_url = self.cache.value(package_path.components().as_path());
-        let is_same_name = self
-            .cache
-            .get_package_json(&package_url, &self.options, ctx)?
-            .as_ref()
-            .and_then(|package_json| package_json.name())
-            .is_some_and(|name| Self::strip_package_name(specifier, name).is_some());
         let Some((package_url, subpath, is_other_package)) =
             self.find_pnp_package(manifest, package_url, subpath)
         else {
@@ -1444,7 +1439,10 @@ impl ResolverImpl {
         else {
             return Ok(None);
         };
-        let is_enforced = is_same_name || is_other_package;
+        let is_enforced = is_other_package
+            || package_json
+                .name()
+                .is_some_and(|name| Self::strip_package_name(specifier, name).is_some());
         let dot_subpath = Self::dot_subpath(&subpath);
         let state = ctx.request_state();
         // Only matching can report that the subpath is not exported. The same error from loading
@@ -1456,15 +1454,17 @@ impl ResolverImpl {
             tsconfig,
             ctx,
         ) {
-            Ok(Some(path)) => match self.resolve_esm_match(specifier, &path, tsconfig, ctx) {
-                // The export is a file and a directory is looked for, which Yarn has no notion of.
-                Err(ResolveError::NotFound(_))
-                    if self.options.resolve_to_context && !is_enforced =>
-                {
-                    Ok(None)
+            Ok(Some(path)) => {
+                // RESOLVE_ESM_MATCH, but `./entry/` is not the file `./entry.js`, as in Yarn.
+                let target = if ctx.is_directory_target { "./" } else { "" };
+                match self.load_as_file_or_directory(&path, target, tsconfig, ctx) {
+                    // The export is a file and a directory is looked for, which Yarn has no
+                    // notion of.
+                    Ok(None) if self.options.resolve_to_context && !is_enforced => Ok(None),
+                    Ok(None) => Err(ResolveError::NotFound(specifier.to_string())),
+                    result => result,
                 }
-                result => result,
-            },
+            }
             Err(ResolveError::PackagePathNotExported { .. }) if !is_enforced => Ok(None),
             result => result,
         };
@@ -2255,6 +2255,7 @@ impl ResolverImpl {
             }
             // 6. If patternMatch split on "/" or "\" contains any "", ".", "..", or "node_modules" segments, case insensitive and including percent encoded variants, throw an Invalid Module Specifier error.
             // 7. Return the URL resolution of resolvedTarget with every instance of "*" replaced with patternMatch.
+            ctx.is_directory_target = target.ends_with('/');
             return Ok(Some(package_url.normalize_with(target.as_ref(), &self.cache)));
         }
         // 2. Otherwise, if target is a non-null Object, then
