@@ -142,6 +142,60 @@ impl FileMatcher {
     }
 }
 
+/// Finds the matchers that can list a file among many, most of which are for other directories.
+///
+/// It has an entry for each of `files` and for the directory of each pattern of `include`: its
+/// [hash](hash_step) and the number of the matcher, in order. A file can only be listed by a
+/// matcher with an entry for its path or for a directory it is in.
+#[derive(Debug)]
+pub struct FileMatcherIndex(Box<[(u32, u32)]>);
+
+impl FileMatcherIndex {
+    pub fn new(matchers: &[&FileMatcher]) -> Self {
+        let hash = |path: &str| path.bytes().fold(0, hash_step);
+        let mut entries = vec![];
+        for (number, matcher) in (0..).zip(matchers) {
+            entries.extend(matcher.files.iter().map(|file| (hash(file), number)));
+            let directories = matcher.include.iter().map(|pattern| &*pattern.directory);
+            entries.extend(directories.map(|directory| (hash(directory), number)));
+        }
+        entries.sort_unstable();
+        entries.dedup();
+        Self(entries.into())
+    }
+
+    /// The numbers of the matchers that can match `path`, in order. `None` when that is not
+    /// known, because names that are spelled differently can be the same.
+    pub fn candidates(&self, path: &str) -> Option<Vec<u32>> {
+        if !CASE_SENSITIVE || memchr::memmem::find(path.as_bytes(), b"//").is_some() {
+            return None;
+        }
+        let mut numbers = vec![];
+        let mut add = |hash| {
+            let start = self.0.partition_point(|entry| entry.0 < hash);
+            let entries = self.0[start..].iter().take_while(|entry| entry.0 == hash);
+            numbers.extend(entries.map(|entry| entry.1));
+        };
+        let mut hash = 0;
+        for byte in path.bytes() {
+            // Before the first `/`, this is a pattern without a directory.
+            if byte == b'/' {
+                add(hash);
+            }
+            hash = hash_step(hash, byte);
+        }
+        add(hash);
+        numbers.sort_unstable();
+        numbers.dedup();
+        Some(numbers)
+    }
+}
+
+/// Adds a byte to the hash of a path, which goes through those of the directories it is in.
+fn hash_step(hash: u32, byte: u8) -> u32 {
+    (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+}
+
 /// What a file is to a tsconfig, going by its extension.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FileKind {
@@ -678,4 +732,50 @@ fn directory_of_matcher() {
         }
     }
     assert!(matched > 1000, "{matched}");
+}
+
+/// The index finds every matcher that matches a file.
+#[test]
+fn matcher_index() {
+    let entries = ["/a/b/**/*", "/a/bc/*.ts", "/a/b", "/a/b/c/x.ts", "/**/c", "/d/*", "//a/b/*"];
+    let names = ["a", "b", "bc", "c", "d", "", "x.ts", "x.vue"];
+    let mut paths = vec![];
+    for first in names {
+        for second in names {
+            for third in names {
+                paths.push(format!("/{first}/{second}/{third}"));
+                paths.push(format!("/{first}/{second}/{third}/x.ts"));
+            }
+        }
+    }
+    let mut matchers = vec![FileMatcher::new(&[], &[], &[], false)];
+    for first in entries {
+        for second in entries {
+            let (first, second) = (PathBuf::from(first), PathBuf::from(second));
+            for (files, include) in [
+                (vec![first.clone(), second.clone()], vec![]),
+                (vec![first.clone()], vec![second.clone()]),
+                (vec![], vec![first, second]),
+            ] {
+                matchers.push(FileMatcher::new(&files, &include, &[], false));
+            }
+        }
+    }
+    let index = FileMatcherIndex::new(&matchers.iter().collect::<Vec<_>>());
+    let mut matched = 0;
+    for path in &paths {
+        let Some(candidates) = index.candidates(path) else {
+            assert!(!CASE_SENSITIVE || path.contains("//"), "{path}");
+            continue;
+        };
+        assert!(candidates.is_sorted());
+        assert!(candidates.len() < matchers.len(), "{path}");
+        for (number, matcher) in (0..).zip(&matchers) {
+            if matcher.file_match(path, true) != FileMatch::None {
+                assert!(candidates.contains(&number), "{matcher:?} {path}");
+                matched += 1;
+            }
+        }
+    }
+    assert!(!CASE_SENSITIVE || matched > 1000, "{matched}");
 }
