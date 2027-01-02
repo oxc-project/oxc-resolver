@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     cmp::Reverse,
-    fmt::Debug,
+    fmt::{self, Debug},
     hash::{BuildHasherDefault, Hash, Hasher},
     ops::Range,
     path::{Path, PathBuf},
@@ -19,7 +19,8 @@ use crate::{
     path::{PathUtil, is_path_relative},
     replace_bom_with_whitespace,
     tsconfig_matcher::{
-        FileMatch, FileMatcher, invalid_dot_dot_after_recursive_wildcard, to_forward_slashes,
+        FileMatch, FileMatcher, FileMatcherIndex, invalid_dot_dot_after_recursive_wildcard,
+        to_forward_slashes,
     },
 };
 
@@ -299,6 +300,10 @@ pub struct TsConfig {
     /// can be reached through it.
     #[serde(skip)]
     in_reference_cycle: bool,
+
+    /// See [TsConfig::referenced_tsconfigs].
+    #[serde(skip)]
+    referenced_tsconfigs: ReferencedTsconfigs,
 
     /// See [TsConfig::extended_paths].
     #[serde(skip)]
@@ -786,32 +791,63 @@ impl TsConfig {
 
     /// Whether `predicate` holds for a tsconfig that can be reached through `references`.
     ///
-    /// The tsconfigs are tried nearest first (breadth first, in the order they are listed),
-    /// each of them once, and this tsconfig is not one of them.
+    /// The tsconfigs are tried nearest first, see [TsConfig::referenced_tsconfigs].
     fn any_referenced_tsconfig(&self, mut predicate: impl FnMut(&Self) -> bool) -> bool {
-        // Most projects reference no project that has references of its own.
-        if self.references_resolved.iter().any(|tsconfig| predicate(tsconfig)) {
-            return true;
-        }
-        if self.references_resolved.iter().all(|tsconfig| tsconfig.references_resolved.is_empty()) {
-            return false;
-        }
-        let mut seen = FxHashSet::from_iter([self.path()]);
-        seen.extend(self.references_resolved.iter().map(|tsconfig| tsconfig.path()));
-        let mut queue = self.references_resolved.iter().collect::<Vec<_>>();
-        let mut next = 0;
-        while let Some(tsconfig) = queue.get(next) {
-            next += 1;
-            for reference in &tsconfig.references_resolved {
-                if seen.insert(reference.path()) {
-                    if predicate(reference) {
-                        return true;
-                    }
-                    queue.push(reference);
+        // One of the direct references, which come first, is often enough.
+        let direct = self.references_resolved.len();
+        self.references_resolved.iter().any(|tsconfig| predicate(tsconfig))
+            || self.referenced_tsconfigs().iter().skip(direct).any(|tsconfig| predicate(tsconfig))
+    }
+
+    /// The tsconfigs that can be reached through `references`, nearest first: breadth first, in
+    /// the order they are listed. This tsconfig is not one of them, and only direct references
+    /// can be there twice.
+    ///
+    /// Every file is looked up in them, so they are collected once.
+    fn referenced_tsconfigs(&self) -> &[Arc<Self>] {
+        self.referenced_tsconfigs
+            .all
+            .get_or_init(|| {
+                // Most projects reference no project that has references of its own.
+                let direct = &self.references_resolved;
+                if direct.iter().all(|tsconfig| tsconfig.references_resolved.is_empty()) {
+                    return None;
                 }
-            }
-        }
-        false
+                let mut seen = FxHashSet::from_iter([self.path()]);
+                seen.extend(direct.iter().map(|tsconfig| tsconfig.path()));
+                let mut all = direct.iter().collect::<Vec<_>>();
+                let mut next = 0;
+                while let Some(tsconfig) = all.get(next) {
+                    next += 1;
+                    let references = tsconfig.references_resolved.iter();
+                    all.extend(references.filter(|reference| seen.insert(reference.path())));
+                }
+                Some(all.into_iter().cloned().collect())
+            })
+            .as_deref()
+            .unwrap_or(&self.references_resolved)
+    }
+
+    /// Those of [TsConfig::referenced_tsconfigs] that can list the file at `path`.
+    fn referenced_tsconfigs_for<'a>(
+        &'a self,
+        path: &str,
+    ) -> impl Iterator<Item = &'a Arc<Self>> + use<'a> {
+        let all = self.referenced_tsconfigs();
+        let candidates = (all.len() >= MIN_INDEXED_REFERENCES)
+            .then(|| {
+                let index = self.referenced_tsconfigs.index.get_or_init(|| {
+                    FileMatcherIndex::new(
+                        &all.iter().map(|tsconfig| tsconfig.file_matcher()).collect::<Vec<_>>(),
+                    )
+                });
+                index.candidates(path)
+            })
+            .flatten();
+        let len = candidates.as_ref().map_or(all.len(), Vec::len);
+        (0..len).map(move |number| {
+            &all[candidates.as_ref().map_or(number, |candidates| candidates[number] as usize)]
+        })
     }
 
     /// Resolves the given `specifier` within the project configured by this
@@ -1011,6 +1047,32 @@ enum Ownership {
     Direct,
 }
 
+/// With fewer references than this, a file is looked up in all of them.
+const MIN_INDEXED_REFERENCES: usize = 16;
+
+/// See [TsConfig::referenced_tsconfigs].
+#[derive(Default)]
+struct ReferencedTsconfigs {
+    /// `None` when `references_resolved` is all.
+    all: OnceLock<Option<Box<[Arc<TsConfig>]>>>,
+    /// Finds those that can list a file.
+    index: OnceLock<FileMatcherIndex>,
+}
+
+/// A clone collects them again, as its `references_resolved` can be changed.
+impl Clone for ReferencedTsconfigs {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// `references_resolved` shows the same tsconfigs.
+impl fmt::Debug for ReferencedTsconfigs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReferencedTsconfigs").finish_non_exhaustive()
+    }
+}
+
 /// The search for the tsconfig that owns a file, the way TypeScript's project service finds the
 /// default project of a file that is open in an editor (`findOrCreateDefaultConfiguredProject`
 /// in `internal/project/projectcollectionbuilder.go`).
@@ -1038,8 +1100,8 @@ pub struct OwnerSearch<'a> {
     load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
     /// Whether the tsconfigs searched next are also asked if they would list the file.
     relaxed: bool,
-    /// The tsconfig files that do not own the file directly.
-    searched: FxHashSet<PathBuf>,
+    /// The tsconfigs that were searched, each with what it references.
+    searched: Vec<Arc<TsConfig>>,
     /// A tsconfig that lists the file and shares it.
     fallback: Option<Arc<TsConfig>>,
     /// The first tsconfig that would list the file and owns it by itself.
@@ -1055,10 +1117,12 @@ impl<'a> OwnerSearch<'a> {
         load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
     ) -> Self {
         Self {
-            path: to_forward_slashes(path.to_string_lossy()),
+            path: to_forward_slashes(
+                path.to_str().map_or_else(|| path.to_string_lossy(), Cow::Borrowed),
+            ),
             load,
             relaxed,
-            searched: FxHashSet::default(),
+            searched: Vec::new(),
             fallback: None,
             relaxed_owner: None,
             relaxed_fallback: None,
@@ -1068,42 +1132,62 @@ impl<'a> OwnerSearch<'a> {
     /// Searches `tsconfig` and what it references for the tsconfig that owns the file directly.
     pub fn search(&mut self, tsconfig: &Arc<TsConfig>) -> Option<Arc<TsConfig>> {
         let mut fallback = None;
-        let mut queue: Vec<&Arc<TsConfig>> = Vec::new();
-        let mut next = 0;
-        let mut current = tsconfig;
-        loop {
-            if !self.searched.contains(current.path()) {
-                match current.file_match(&self.path, self.relaxed) {
-                    FileMatch::Exact => match self.ownership(current, FileMatch::Exact) {
-                        Ownership::Direct => return Some(Arc::clone(current)),
-                        Ownership::Shared if fallback.is_none() => fallback = Some(current),
-                        Ownership::Shared => {}
-                    },
-                    FileMatch::Relaxed if self.relaxed_owner.is_none() => {
-                        match self.ownership(current, FileMatch::Relaxed) {
-                            Ownership::Direct => self.relaxed_owner = Some(Arc::clone(current)),
-                            Ownership::Shared if self.relaxed_fallback.is_none() => {
-                                self.relaxed_fallback = Some(Arc::clone(current));
-                            }
-                            Ownership::Shared => {}
-                        }
-                    }
-                    FileMatch::Relaxed | FileMatch::None => {}
-                }
-                self.searched.insert(current.path().to_path_buf());
-                // A reference that was left out leads back to a tsconfig this search came
-                // through, so the tsconfigs in `references_resolved` are all there is to see.
-                queue.extend(&current.references_resolved);
+        if self.is_owner(tsconfig, &mut fallback) {
+            return Some(Arc::clone(tsconfig));
+        }
+        // A reference that was left out leads back to a tsconfig this search came through, so
+        // the tsconfigs in `references_resolved` are all there is to see.
+        for reference in tsconfig.referenced_tsconfigs_for(&self.path) {
+            if self.is_owner(reference, &mut fallback) {
+                return Some(Arc::clone(reference));
             }
-            let Some(reference) = queue.get(next) else { break };
-            current = reference;
-            next += 1;
         }
         if let Some(fallback) = fallback {
             self.fallback = Some(Arc::clone(fallback));
         }
+        self.searched.push(Arc::clone(tsconfig));
         self.relaxed = false;
         None
+    }
+
+    /// Whether `tsconfig` owns the file directly. Otherwise it is kept, in `fallback` when it
+    /// lists the file, if it is the first one to use instead.
+    fn is_owner<'t>(
+        &mut self,
+        tsconfig: &'t Arc<TsConfig>,
+        fallback: &mut Option<&'t Arc<TsConfig>>,
+    ) -> bool {
+        let file_match = tsconfig.file_match(&self.path, self.relaxed);
+        if file_match == FileMatch::None || self.is_searched(tsconfig) {
+            return false;
+        }
+        if file_match == FileMatch::Exact {
+            match self.ownership(tsconfig, FileMatch::Exact) {
+                Ownership::Direct => return true,
+                Ownership::Shared => {
+                    fallback.get_or_insert(tsconfig);
+                }
+            }
+        } else if self.relaxed_owner.is_none() {
+            match self.ownership(tsconfig, FileMatch::Relaxed) {
+                Ownership::Direct => self.relaxed_owner = Some(Arc::clone(tsconfig)),
+                Ownership::Shared => {
+                    self.relaxed_fallback.get_or_insert_with(|| Arc::clone(tsconfig));
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether an earlier search came through `tsconfig`, and so through all it references.
+    fn is_searched(&self, tsconfig: &TsConfig) -> bool {
+        self.searched.iter().any(|searched| {
+            searched.path() == tsconfig.path()
+                || searched
+                    .referenced_tsconfigs()
+                    .iter()
+                    .any(|reference| reference.path() == tsconfig.path())
+        })
     }
 
     /// The tsconfig to use when no tsconfig owns the file directly: one that shares it with a
