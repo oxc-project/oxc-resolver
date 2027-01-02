@@ -1,10 +1,12 @@
 mod cache_impl;
+mod cached_choice;
 mod cached_meta;
 mod cached_path;
 mod hasher;
 mod thread_local;
 
 pub use cache_impl::Cache;
+pub use cached_choice::{CachedChoice, ResolverId};
 pub use cached_path::CachedPath;
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     cmp::Reverse,
-    fmt::Debug,
+    fmt::{self, Debug},
     hash::{BuildHasherDefault, Hash, Hasher},
     ops::Range,
     path::{Path, PathBuf},
@@ -19,7 +19,8 @@ use crate::{
     path::{PathUtil, is_path_relative},
     replace_bom_with_whitespace,
     tsconfig_matcher::{
-        FileMatch, FileMatcher, invalid_dot_dot_after_recursive_wildcard, to_forward_slashes,
+        FileMatch, FileMatcher, FileMatcherIndex, invalid_dot_dot_after_recursive_wildcard,
+        to_forward_slashes,
     },
 };
 
@@ -37,13 +38,17 @@ const TEMPLATE_VARIABLE: &str = "${configDir}";
 ///
 /// [TsConfig::parse] leaves such paths as they are; [TsConfig::build] substitutes them.
 fn is_template_path(path: &Path) -> bool {
-    path.to_string_lossy().starts_with(TEMPLATE_VARIABLE)
+    path.as_os_str().as_encoded_bytes().starts_with(TEMPLATE_VARIABLE.as_bytes())
 }
 
 /// Replaces a leading `${configDir}` in `path` with `config_dir`.
 ///
 /// Returns `None` when `path` does not start with the template variable.
 fn substitute_template(path: &Path, config_dir: &Path) -> Option<PathBuf> {
+    // Few paths do, so the others are not converted to a string.
+    if !is_template_path(path) {
+        return None;
+    }
     path.to_string_lossy()
         .strip_prefix(TEMPLATE_VARIABLE)
         .map(|stripped| config_dir.join(stripped.trim_start_matches('/')))
@@ -296,6 +301,10 @@ pub struct TsConfig {
     #[serde(skip)]
     in_reference_cycle: bool,
 
+    /// See [TsConfig::referenced_tsconfigs].
+    #[serde(skip)]
+    referenced_tsconfigs: ReferencedTsconfigs,
+
     /// See [TsConfig::extended_paths].
     #[serde(skip)]
     extended_paths: Vec<PathBuf>,
@@ -384,6 +393,11 @@ impl TsConfig {
         }
         let canonical_directory = canonical_path.parent().unwrap();
         tsconfig.compiler_options.paths_dir = canonical_directory.to_path_buf();
+        tsconfig.compiler_options.paths_have_template = tsconfig
+            .compiler_options
+            .paths
+            .as_ref()
+            .is_some_and(|paths| paths.values().flatten().any(|path| is_template_path(path)));
         tsconfig.compiler_options.paths_base =
             tsconfig.compiler_options.base_url.as_ref().map_or_else(
                 || canonical_directory.to_path_buf(),
@@ -634,6 +648,7 @@ impl TsConfig {
         }
         if inherit!(paths) {
             compiler_options.paths_dir.clone_from(&base.paths_dir);
+            compiler_options.paths_have_template = base.paths_have_template;
         }
 
         inherit!(experimental_decorators);
@@ -732,11 +747,10 @@ impl TsConfig {
         // Build `tsconfig.compilerOptions.paths`, or reuse the build of another tsconfig that
         // inherits the same `paths`.
         if let Some(declared) = self.compiler_options.paths.take() {
-            let has_template = declared.values().flatten().any(|path| is_template_path(path));
             let (paths, compiled_paths) = built_paths.get_or_build(BuiltPathsKey {
                 declared,
                 paths_base: self.compiler_options.paths_base.clone(),
-                config_dir: has_template.then_some(config_dir),
+                config_dir: self.compiler_options.paths_have_template.then_some(config_dir),
             });
             self.compiler_options.paths = Some(paths);
             self.compiler_options.compiled_paths = Some(compiled_paths);
@@ -777,32 +791,63 @@ impl TsConfig {
 
     /// Whether `predicate` holds for a tsconfig that can be reached through `references`.
     ///
-    /// The tsconfigs are tried nearest first (breadth first, in the order they are listed),
-    /// each of them once, and this tsconfig is not one of them.
+    /// The tsconfigs are tried nearest first, see [TsConfig::referenced_tsconfigs].
     fn any_referenced_tsconfig(&self, mut predicate: impl FnMut(&Self) -> bool) -> bool {
-        // Most projects reference no project that has references of its own.
-        if self.references_resolved.iter().any(|tsconfig| predicate(tsconfig)) {
-            return true;
-        }
-        if self.references_resolved.iter().all(|tsconfig| tsconfig.references_resolved.is_empty()) {
-            return false;
-        }
-        let mut seen = FxHashSet::from_iter([self.path()]);
-        seen.extend(self.references_resolved.iter().map(|tsconfig| tsconfig.path()));
-        let mut queue = self.references_resolved.iter().collect::<Vec<_>>();
-        let mut next = 0;
-        while let Some(tsconfig) = queue.get(next) {
-            next += 1;
-            for reference in &tsconfig.references_resolved {
-                if seen.insert(reference.path()) {
-                    if predicate(reference) {
-                        return true;
-                    }
-                    queue.push(reference);
+        // One of the direct references, which come first, is often enough.
+        let direct = self.references_resolved.len();
+        self.references_resolved.iter().any(|tsconfig| predicate(tsconfig))
+            || self.referenced_tsconfigs().iter().skip(direct).any(|tsconfig| predicate(tsconfig))
+    }
+
+    /// The tsconfigs that can be reached through `references`, nearest first: breadth first, in
+    /// the order they are listed. This tsconfig is not one of them, and only direct references
+    /// can be there twice.
+    ///
+    /// Every file is looked up in them, so they are collected once.
+    fn referenced_tsconfigs(&self) -> &[Arc<Self>] {
+        self.referenced_tsconfigs
+            .all
+            .get_or_init(|| {
+                // Most projects reference no project that has references of its own.
+                let direct = &self.references_resolved;
+                if direct.iter().all(|tsconfig| tsconfig.references_resolved.is_empty()) {
+                    return None;
                 }
-            }
-        }
-        false
+                let mut seen = FxHashSet::from_iter([self.path()]);
+                seen.extend(direct.iter().map(|tsconfig| tsconfig.path()));
+                let mut all = direct.iter().collect::<Vec<_>>();
+                let mut next = 0;
+                while let Some(tsconfig) = all.get(next) {
+                    next += 1;
+                    let references = tsconfig.references_resolved.iter();
+                    all.extend(references.filter(|reference| seen.insert(reference.path())));
+                }
+                Some(all.into_iter().cloned().collect())
+            })
+            .as_deref()
+            .unwrap_or(&self.references_resolved)
+    }
+
+    /// Those of [TsConfig::referenced_tsconfigs] that can list the file at `path`.
+    fn referenced_tsconfigs_for<'a>(
+        &'a self,
+        path: &str,
+    ) -> impl Iterator<Item = &'a Arc<Self>> + use<'a> {
+        let all = self.referenced_tsconfigs();
+        let candidates = (all.len() >= MIN_INDEXED_REFERENCES)
+            .then(|| {
+                let index = self.referenced_tsconfigs.index.get_or_init(|| {
+                    FileMatcherIndex::new(
+                        &all.iter().map(|tsconfig| tsconfig.file_matcher()).collect::<Vec<_>>(),
+                    )
+                });
+                index.candidates(path)
+            })
+            .flatten();
+        let len = candidates.as_ref().map_or(all.len(), Vec::len);
+        (0..len).map(move |number| {
+            &all[candidates.as_ref().map_or(number, |candidates| candidates[number] as usize)]
+        })
     }
 
     /// Resolves the given `specifier` within the project configured by this
@@ -880,6 +925,13 @@ pub struct CompilerOptions {
     /// Shared between the tsconfigs that inherit the same `paths` through `extends`.
     #[serde(default, deserialize_with = "deserialize_paths")]
     pub paths: Option<Arc<CompilerOptionsPathsMap>>,
+
+    /// Whether any target in `paths` uses `${configDir}`.
+    ///
+    /// Inherited together with `paths`, so that a large map is searched once and not again for
+    /// every tsconfig that extends the one declaring it.
+    #[serde(skip)]
+    paths_have_template: bool,
 
     /// Pre-compiled wildcard path aliases for faster runtime matching.
     #[serde(skip)]
@@ -995,6 +1047,32 @@ enum Ownership {
     Direct,
 }
 
+/// With fewer references than this, a file is looked up in all of them.
+const MIN_INDEXED_REFERENCES: usize = 16;
+
+/// See [TsConfig::referenced_tsconfigs].
+#[derive(Default)]
+struct ReferencedTsconfigs {
+    /// `None` when `references_resolved` is all.
+    all: OnceLock<Option<Box<[Arc<TsConfig>]>>>,
+    /// Finds those that can list a file.
+    index: OnceLock<FileMatcherIndex>,
+}
+
+/// A clone collects them again, as its `references_resolved` can be changed.
+impl Clone for ReferencedTsconfigs {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// `references_resolved` shows the same tsconfigs.
+impl fmt::Debug for ReferencedTsconfigs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReferencedTsconfigs").finish_non_exhaustive()
+    }
+}
+
 /// The search for the tsconfig that owns a file, the way TypeScript's project service finds the
 /// default project of a file that is open in an editor (`findOrCreateDefaultConfiguredProject`
 /// in `internal/project/projectcollectionbuilder.go`).
@@ -1022,8 +1100,8 @@ pub struct OwnerSearch<'a> {
     load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
     /// Whether the tsconfigs searched next are also asked if they would list the file.
     relaxed: bool,
-    /// The tsconfig files that do not own the file directly.
-    searched: FxHashSet<PathBuf>,
+    /// The tsconfigs that were searched, each with what it references.
+    searched: Vec<Arc<TsConfig>>,
     /// A tsconfig that lists the file and shares it.
     fallback: Option<Arc<TsConfig>>,
     /// The first tsconfig that would list the file and owns it by itself.
@@ -1039,10 +1117,12 @@ impl<'a> OwnerSearch<'a> {
         load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
     ) -> Self {
         Self {
-            path: to_forward_slashes(path.to_string_lossy()),
+            path: to_forward_slashes(
+                path.to_str().map_or_else(|| path.to_string_lossy(), Cow::Borrowed),
+            ),
             load,
             relaxed,
-            searched: FxHashSet::default(),
+            searched: Vec::new(),
             fallback: None,
             relaxed_owner: None,
             relaxed_fallback: None,
@@ -1052,42 +1132,62 @@ impl<'a> OwnerSearch<'a> {
     /// Searches `tsconfig` and what it references for the tsconfig that owns the file directly.
     pub fn search(&mut self, tsconfig: &Arc<TsConfig>) -> Option<Arc<TsConfig>> {
         let mut fallback = None;
-        let mut queue: Vec<&Arc<TsConfig>> = Vec::new();
-        let mut next = 0;
-        let mut current = tsconfig;
-        loop {
-            if !self.searched.contains(current.path()) {
-                match current.file_match(&self.path, self.relaxed) {
-                    FileMatch::Exact => match self.ownership(current, FileMatch::Exact) {
-                        Ownership::Direct => return Some(Arc::clone(current)),
-                        Ownership::Shared if fallback.is_none() => fallback = Some(current),
-                        Ownership::Shared => {}
-                    },
-                    FileMatch::Relaxed if self.relaxed_owner.is_none() => {
-                        match self.ownership(current, FileMatch::Relaxed) {
-                            Ownership::Direct => self.relaxed_owner = Some(Arc::clone(current)),
-                            Ownership::Shared if self.relaxed_fallback.is_none() => {
-                                self.relaxed_fallback = Some(Arc::clone(current));
-                            }
-                            Ownership::Shared => {}
-                        }
-                    }
-                    FileMatch::Relaxed | FileMatch::None => {}
-                }
-                self.searched.insert(current.path().to_path_buf());
-                // A reference that was left out leads back to a tsconfig this search came
-                // through, so the tsconfigs in `references_resolved` are all there is to see.
-                queue.extend(&current.references_resolved);
+        if self.is_owner(tsconfig, &mut fallback) {
+            return Some(Arc::clone(tsconfig));
+        }
+        // A reference that was left out leads back to a tsconfig this search came through, so
+        // the tsconfigs in `references_resolved` are all there is to see.
+        for reference in tsconfig.referenced_tsconfigs_for(&self.path) {
+            if self.is_owner(reference, &mut fallback) {
+                return Some(Arc::clone(reference));
             }
-            let Some(reference) = queue.get(next) else { break };
-            current = reference;
-            next += 1;
         }
         if let Some(fallback) = fallback {
             self.fallback = Some(Arc::clone(fallback));
         }
+        self.searched.push(Arc::clone(tsconfig));
         self.relaxed = false;
         None
+    }
+
+    /// Whether `tsconfig` owns the file directly. Otherwise it is kept, in `fallback` when it
+    /// lists the file, if it is the first one to use instead.
+    fn is_owner<'t>(
+        &mut self,
+        tsconfig: &'t Arc<TsConfig>,
+        fallback: &mut Option<&'t Arc<TsConfig>>,
+    ) -> bool {
+        let file_match = tsconfig.file_match(&self.path, self.relaxed);
+        if file_match == FileMatch::None || self.is_searched(tsconfig) {
+            return false;
+        }
+        if file_match == FileMatch::Exact {
+            match self.ownership(tsconfig, FileMatch::Exact) {
+                Ownership::Direct => return true,
+                Ownership::Shared => {
+                    fallback.get_or_insert(tsconfig);
+                }
+            }
+        } else if self.relaxed_owner.is_none() {
+            match self.ownership(tsconfig, FileMatch::Relaxed) {
+                Ownership::Direct => self.relaxed_owner = Some(Arc::clone(tsconfig)),
+                Ownership::Shared => {
+                    self.relaxed_fallback.get_or_insert_with(|| Arc::clone(tsconfig));
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether an earlier search came through `tsconfig`, and so through all it references.
+    fn is_searched(&self, tsconfig: &TsConfig) -> bool {
+        self.searched.iter().any(|searched| {
+            searched.path() == tsconfig.path()
+                || searched
+                    .referenced_tsconfigs()
+                    .iter()
+                    .any(|reference| reference.path() == tsconfig.path())
+        })
     }
 
     /// The tsconfig to use when no tsconfig owns the file directly: one that shares it with a
@@ -1220,6 +1320,9 @@ struct PrefixHead {
 #[derive(Clone, Debug)]
 struct PrefixLengthGroup {
     prefix_len: usize,
+    /// Whether all the prefixes end with `/`, as `@scope/package/` does. The group is then only
+    /// searched for a specifier that has a `/` there.
+    ends_with_slash: bool,
     patterns: Range<usize>,
 }
 
@@ -1263,7 +1366,13 @@ impl CompiledTsconfigPaths {
                     .scan(0, |start, group| {
                         let patterns = *start..*start + group.len();
                         *start = patterns.end;
-                        Some(PrefixLengthGroup { prefix_len: group[0].prefix.len(), patterns })
+                        Some(PrefixLengthGroup {
+                            prefix_len: group[0].prefix.len(),
+                            ends_with_slash: group
+                                .iter()
+                                .all(|pattern| pattern.prefix.ends_with('/')),
+                            patterns,
+                        })
                     })
                     .collect(),
             )
@@ -1297,6 +1406,11 @@ impl CompiledTsconfigPaths {
                 // specifier.
                 let fitting = groups.partition_point(|group| group.prefix_len > specifier.len());
                 groups[fitting..].iter().find_map(|group| {
+                    if group.ends_with_slash
+                        && specifier.as_bytes().get(group.prefix_len.wrapping_sub(1)) != Some(&b'/')
+                    {
+                        return None;
+                    }
                     let (prefix, rest) = specifier.split_at_checked(group.prefix_len)?;
                     let patterns = &self.wildcard_patterns[group.patterns.clone()];
                     // Distinct prefixes of equal length cannot both match, so the only
@@ -1388,6 +1502,50 @@ impl CompiledTsconfigPathTarget {
                 resolved.push_str(suffix.as_str());
                 PathBuf::from(resolved)
             }
+        }
+    }
+}
+
+/// Whichever way the patterns of `paths` are looked up, the same one is found.
+#[test]
+fn paths_lookup() {
+    let mut paths_map = CompilerOptionsPathsMap::default();
+    let mut add = |key: String| {
+        let target = PathBuf::from(format!("/{}/*", paths_map.len()));
+        paths_map.insert(key, vec![target]);
+    };
+    for index in 10..60 {
+        // Prefixes of one length that all end with `/`, and of one where some do not.
+        add(format!("@scope/{index}/*"));
+        add(format!("@scope/{index}/deep/*"));
+        add(format!("lib{index}{}*", if index % 2 == 0 { '/' } else { '-' }));
+        add(format!("lib{index}/*.js"));
+    }
+    add("*".to_string());
+    let index = CompiledTsconfigPaths::new(&paths_map);
+    assert!(matches!(index.lookup, PatternLookup::Index(_)));
+    let heads = index.wildcard_patterns.iter().map(|pattern| PrefixHead::new(&pattern.prefix));
+    let scan = CompiledTsconfigPaths {
+        wildcard_patterns: index.wildcard_patterns.clone(),
+        lookup: PatternLookup::Scan(heads.collect()),
+    };
+    for number in 9..61 {
+        for specifier in [
+            format!("@scope/{number}"),
+            format!("@scope/{number}/"),
+            format!("@scope/{number}/a"),
+            format!("@scope/{number}/deep/a/b"),
+            format!("@scope/{number}-a/b"),
+            format!("lib{number}"),
+            format!("lib{number}/a"),
+            format!("lib{number}/a.js"),
+            format!("lib{number}-a"),
+            format!("é{number}/"),
+            String::new(),
+        ] {
+            let found = index.resolve(&specifier);
+            assert!(found.is_some());
+            assert_eq!(found, scan.resolve(&specifier), "{specifier}");
         }
     }
 }

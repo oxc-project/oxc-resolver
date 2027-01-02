@@ -532,3 +532,65 @@ fn project_references_both_resolve_via_their_own_paths() {
         resolver.resolve_file(f.join("pkg-b/index.ts"), "@shared/lib").map(|r| r.full_path());
     assert_eq!(resolved_path, Ok(f.join("shared/lib.ts")));
 }
+
+// The owner of a file when references are nested, come together again or form a cycle, and when
+// a tsconfig further up leads back to the ones that were searched.
+#[test]
+#[cfg(not(target_os = "windows"))] // MemoryFS's path separator is always `/`.
+fn owner_in_nested_references() {
+    use super::memory_fs::MemoryFS;
+    use crate::ResolverGeneric;
+
+    let file_system = MemoryFS::new(&[
+        (
+            "/tsconfig.json",
+            r#"{
+                "include": ["packages/**/*", "scripts"],
+                "references": [{ "path": "packages/a" }, { "path": "packages/b" }]
+            }"#,
+        ),
+        (
+            "/packages/a/tsconfig.json",
+            r#"{ "include": ["src"], "references": [{ "path": "../b" }, { "path": "../c" }] }"#,
+        ),
+        (
+            "/packages/b/tsconfig.json",
+            r#"{ "include": ["src", "../a/src/in-b.ts"], "references": [{ "path": "../c" }] }"#,
+        ),
+        (
+            "/packages/c/tsconfig.json",
+            r#"{ "include": ["src", "../a/src/in-c.ts"], "references": [{ "path": "../d" }] }"#,
+        ),
+        ("/packages/d/tsconfig.json", r#"{ "files": ["src/d.ts", "../../scripts/in-d.ts"] }"#),
+        ("/cycle/x/tsconfig.json", r#"{ "references": [{ "path": "../y" }] }"#),
+        (
+            "/cycle/y/tsconfig.json",
+            r#"{ "include": ["src", "../x/shared"], "references": [{ "path": "../x" }] }"#,
+        ),
+    ]);
+    let resolver = ResolverGeneric::new_with_file_system(
+        file_system,
+        ResolveOptions { tsconfig: Some(TsconfigDiscovery::Auto), ..ResolveOptions::default() },
+    );
+
+    let owners = [
+        ("/packages/a/src/a.ts", "/packages/a/tsconfig.json"),
+        ("/packages/a/src/in-b.ts", "/packages/b/tsconfig.json"),
+        ("/packages/a/src/in-c.ts", "/packages/c/tsconfig.json"),
+        ("/packages/d/src/d.ts", "/packages/d/tsconfig.json"),
+        ("/scripts/in-d.ts", "/packages/d/tsconfig.json"),
+        ("/scripts/other.ts", "/tsconfig.json"),
+        // No project of its own lists these.
+        ("/packages/a/test.ts", "/tsconfig.json"),
+        ("/packages/d/src/other.ts", "/tsconfig.json"),
+        ("/packages/c/src/app.vue", "/packages/c/tsconfig.json"),
+        // Both tsconfigs of the cycle list the second one, and each references the other.
+        ("/cycle/x/src/x.ts", "/cycle/x/tsconfig.json"),
+        ("/cycle/x/shared/x.ts", "/cycle/x/tsconfig.json"),
+        ("/cycle/y/src/y.ts", "/cycle/y/tsconfig.json"),
+    ];
+    for (file, owner) in owners {
+        let tsconfig = resolver.find_tsconfig(file).unwrap().unwrap();
+        assert_eq!(tsconfig.path(), std::path::Path::new(owner), "{file}");
+    }
+}

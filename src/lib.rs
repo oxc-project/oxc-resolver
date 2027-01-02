@@ -82,6 +82,7 @@ use rustc_hash::FxHashSet;
 
 use crate::{
     alias::{CompiledAlias, compile_alias},
+    cache::{CachedChoice, ResolverId},
     context::ResolveContext as Ctx,
     package_json::ExportsKeys,
     path::SLASH_START,
@@ -133,6 +134,9 @@ pub struct ResolverImpl {
     cache: Arc<Cache>,
     alias: CompiledAlias,
     fallback: CompiledAlias,
+    /// For what this resolver remembers in the cache, see [ResolverImpl::remember_choice].
+    /// `None` when it does not.
+    id: Option<ResolverId>,
 }
 
 /// Generic implementation of the resolver, parameterized by its [FileSystem] implementation.
@@ -165,24 +169,18 @@ impl<Fs: FileSystem + 'static> ResolverGeneric<Fs> {
     #[must_use]
     pub fn new(options: ResolveOptions) -> Self {
         let options = options.sanitize();
-        let alias = compile_alias(&options.alias);
-        let fallback = compile_alias(&options.fallback);
         let fs = cfg_select! {
             feature = "yarn_pnp" => Fs::new(options.yarn_pnp),
             _ => Fs::new(),
         };
         let cache = Arc::new(Cache::new(Arc::new(fs) as Arc<dyn FileSystem>));
-        let inner = ResolverImpl { options, cache, alias, fallback };
-        Self { inner, _marker: std::marker::PhantomData }
+        Self { inner: ResolverImpl::new(options, cache), _marker: std::marker::PhantomData }
     }
 
     pub fn new_with_file_system(file_system: Fs, options: ResolveOptions) -> Self {
         let options = options.sanitize();
-        let alias = compile_alias(&options.alias);
-        let fallback = compile_alias(&options.fallback);
         let cache = Arc::new(Cache::new(Arc::new(file_system) as Arc<dyn FileSystem>));
-        let inner = ResolverImpl { options, cache, alias, fallback };
-        Self { inner, _marker: std::marker::PhantomData }
+        Self { inner: ResolverImpl::new(options, cache), _marker: std::marker::PhantomData }
     }
 
     /// Clone the resolver, reusing the underlying cache when tsconfig, package map, and Yarn PnP
@@ -190,8 +188,6 @@ impl<Fs: FileSystem + 'static> ResolverGeneric<Fs> {
     #[must_use]
     pub fn clone_with_options(&self, options: ResolveOptions) -> Self {
         let options = options.sanitize();
-        let alias = compile_alias(&options.alias);
-        let fallback = compile_alias(&options.fallback);
         let can_share_cache = options.tsconfig == self.inner.options.tsconfig
             && options.package_map == self.inner.options.package_map;
         let cache = cfg_select! {
@@ -212,12 +208,19 @@ impl<Fs: FileSystem + 'static> ResolverGeneric<Fs> {
                 }
             },
         };
-        let inner = ResolverImpl { options, cache, alias, fallback };
-        Self { inner, _marker: std::marker::PhantomData }
+        Self { inner: ResolverImpl::new(options, cache), _marker: std::marker::PhantomData }
     }
 }
 
 impl ResolverImpl {
+    fn new(options: ResolveOptions, cache: Arc<Cache>) -> Self {
+        let alias = compile_alias(&options.alias);
+        let fallback = compile_alias(&options.fallback);
+        // A restriction can be a function, which may say something else each time.
+        let id = if options.restrictions.is_empty() { cache.resolver_id() } else { None };
+        Self { options, cache, alias, fallback, id }
+    }
+
     /// Returns the options.
     #[must_use]
     pub const fn options(&self) -> &ResolveOptions {
@@ -259,7 +262,7 @@ impl ResolverImpl {
         let mut ctx = Ctx::default();
         let path = directory.as_ref();
         let tsconfig = self.manual_tsconfig()?;
-        self.resolve_tracing(path, specifier, tsconfig.as_deref(), &mut ctx)
+        self.resolve_tracing(path, None, specifier, tsconfig.as_deref(), &mut ctx)
     }
 
     /// Resolve `specifier` for an absolute path to a file.
@@ -279,16 +282,16 @@ impl ResolverImpl {
     }
 
     fn resolve_file_impl(&self, path: &Path, specifier: &str) -> Result<Resolution, ResolveError> {
-        let mut ctx = Ctx {
-            resolve_file: true,
-            package_map_parent: Some(path.to_path_buf()),
-            ..Ctx::default()
-        };
-        let Some(dir) = path.parent() else {
+        let mut ctx = Ctx { resolve_file: true, package_map_parent: Some(path), ..Ctx::default() };
+        let Some(dir) = path::parent(path) else {
             return Err(Self::invalid_resolve_file_path_error(path));
         };
-        let tsconfig = self.find_tsconfig(path)?;
-        self.resolve_tracing(dir, specifier, tsconfig.as_deref(), &mut ctx)
+        let (importer, tsconfig) = self.find_tsconfig_of_importer(path)?;
+        // The directory is the parent of the importer, which the cache knows.
+        let cached_dir = importer
+            .and_then(|importer| importer.parent(&self.cache))
+            .filter(|cached_dir| cached_dir.path().as_os_str() == dir.as_os_str());
+        self.resolve_tracing(dir, cached_dir, specifier, tsconfig.as_deref(), &mut ctx)
     }
 
     #[cold]
@@ -317,7 +320,7 @@ impl ResolverImpl {
     ) -> Result<Resolution, ResolveError> {
         let mut ctx = Ctx::default();
         ctx.init_file_dependencies();
-        let result = self.resolve_tracing(directory.as_ref(), specifier, tsconfig, &mut ctx);
+        let result = self.resolve_tracing(directory.as_ref(), None, specifier, tsconfig, &mut ctx);
         if let Some(deps) = &mut ctx.file_dependencies {
             resolve_context.file_dependencies.extend(deps.drain(..));
         }
@@ -328,16 +331,20 @@ impl ResolverImpl {
     }
 
     /// Wrap `resolve_impl` with `tracing` information
+    ///
+    /// `cached_directory` is the cache entry of `directory`, if the caller has it.
     fn resolve_tracing(
         &self,
         directory: &Path,
+        cached_directory: Option<CachedPath>,
         specifier: &str,
         tsconfig: Option<&TsConfig>,
         ctx: &mut Ctx,
     ) -> Result<Resolution, ResolveError> {
         let span = tracing::debug_span!("resolve", path = ?directory, specifier = specifier);
         let _enter = span.enter();
-        let r = self.resolve_impl(directory, specifier, tsconfig, ctx);
+        let cached_directory = cached_directory.unwrap_or_else(|| self.cache.value(directory));
+        let r = self.resolve_impl(&cached_directory, specifier, tsconfig, ctx);
         match &r {
             Ok(r) => {
                 tracing::debug!(options = ?self.options, path = ?directory, specifier = specifier, ret = ?r.path);
@@ -351,7 +358,7 @@ impl ResolverImpl {
 
     fn resolve_impl(
         &self,
-        path: &Path,
+        directory: &CachedPath,
         specifier: &str,
         tsconfig: Option<&TsConfig>,
         ctx: &mut Ctx,
@@ -359,8 +366,7 @@ impl ResolverImpl {
         ctx.with_fully_specified(self.options.fully_specified);
         ctx.tsconfig_module_options = tsconfig.and_then(TsConfig::module_options).cloned();
 
-        let cached_path = self.cache.value(path);
-        let cached_path = self.require(&cached_path, specifier, tsconfig, ctx)?;
+        let cached_path = self.require(directory, specifier, tsconfig, ctx)?;
         let path = self.load_realpath(&cached_path)?;
 
         let package_json = self.find_package_json_for_a_package(&cached_path, ctx)?;
@@ -413,9 +419,7 @@ impl ResolverImpl {
         if let Some(parent) = dir.parent(&self.cache) {
             // Skip /node_modules/@scope/package.json
             if parent.is_node_modules()
-                && dir
-                    .path()
-                    .file_name()
+                && path::file_name(dir.path())
                     .is_some_and(|name| name.as_encoded_bytes().starts_with(b"@"))
             {
                 return Ok(None);
@@ -886,6 +890,81 @@ impl ResolverImpl {
         tsconfig: Option<&TsConfig>,
         ctx: &mut Ctx,
     ) -> ResolveResult {
+        self.remember_choice(
+            &cached_path.as_file,
+            ctx,
+            |index| {
+                let extension_alias = self.extension_alias_of(cached_path).unwrap_or_default();
+                if let Some(extension) = extension_alias.get(index) {
+                    return Some(cached_path.replace_extension(extension, &self.cache));
+                }
+                let mut index = index - extension_alias.len();
+                if self.options.enforce_extension.is_disabled() {
+                    if index == 0 {
+                        return Some(cached_path.clone());
+                    }
+                    index -= 1;
+                }
+                let extension = self.options.extensions.get(index)?;
+                Some(cached_path.add_extension(extension, &self.cache))
+            },
+            |ctx| self.load_as_file_impl(cached_path, tsconfig, ctx),
+        )
+    }
+
+    /// Runs `load`, which looks for a number of files, or returns what it found the last time.
+    ///
+    /// `candidate` gives the files that `load` looks for, in the same order.
+    ///
+    /// The cache keeps what there is at a path and what is in a `package.json`, so `load` finds
+    /// the same file each time. It is not remembered when that depends on more:
+    ///
+    /// * the files that are looked for are reported as dependencies;
+    /// * the request is fully specified, or its tsconfig has `moduleSuffixes`, which changes
+    ///   what is looked for;
+    /// * the "browser" field or `alias` has something else for one of the files, which is then
+    ///   resolved from there, and fails when that is where the request came from.
+    fn remember_choice<'c>(
+        &self,
+        remembered: &CachedChoice,
+        ctx: &mut Ctx<'c>,
+        candidate: impl Fn(usize) -> Option<CachedPath>,
+        load: impl FnOnce(&mut Ctx<'c>) -> ResolveResult,
+    ) -> ResolveResult {
+        /// The choice when there is none of the files. The others are the numbers above it.
+        const NOTHING: u8 = 0;
+
+        let Some(id) = self.id.filter(|_| {
+            !ctx.fully_specified
+                && ctx.tsconfig_module_options.is_none()
+                && ctx.file_dependencies.is_none()
+                && ctx.missing_dependencies.is_none()
+        }) else {
+            return load(ctx);
+        };
+        match remembered.get(id) {
+            Some(NOTHING) => return Ok(None),
+            Some(choice) => return Ok(candidate(usize::from(choice) - 1)),
+            None => {}
+        }
+
+        ctx.candidates = Some(0);
+        let result = load(ctx);
+        // The file that was there is the last one that was looked for.
+        if let Some(count) = ctx.candidates.take()
+            && let Ok(found) = &result
+        {
+            remembered.set(id, if found.is_some() { count } else { NOTHING });
+        }
+        result
+    }
+
+    fn load_as_file_impl(
+        &self,
+        cached_path: &CachedPath,
+        tsconfig: Option<&TsConfig>,
+        ctx: &mut Ctx,
+    ) -> ResolveResult {
         // enhanced-resolve feature: extension_alias
         if let Some(path) = self.load_extension_alias(cached_path, tsconfig, ctx)? {
             return Ok(Some(path));
@@ -1037,6 +1116,25 @@ impl ResolverImpl {
         tsconfig: Option<&TsConfig>,
         ctx: &mut Ctx,
     ) -> ResolveResult {
+        let (main_files, extensions) = (&self.options.main_files, &self.options.extensions);
+        self.remember_choice(
+            &cached_path.index,
+            ctx,
+            |index| {
+                let main_file = main_files.get(index.checked_div(extensions.len())?)?;
+                let extension = &extensions[index % extensions.len()];
+                Some(cached_path.add_name_and_extension(main_file, extension, &self.cache))
+            },
+            |ctx| self.load_index_impl(cached_path, tsconfig, ctx),
+        )
+    }
+
+    fn load_index_impl(
+        &self,
+        cached_path: &CachedPath,
+        tsconfig: Option<&TsConfig>,
+        ctx: &mut Ctx,
+    ) -> ResolveResult {
         if !ctx.fully_specified {
             for main_file in &self.options.main_files {
                 // 1. If X/index.js is a file, load X/index.js as JavaScript text. STOP
@@ -1074,10 +1172,13 @@ impl ResolverImpl {
             let path_bytes = cached_path.path().as_os_str().as_encoded_bytes();
             if self.alias.any_key_matches(path_bytes)
                 && let Some(alias_specifier) = cached_path.path().to_str()
-                && let Some(path) =
-                    self.load_alias(cached_path, alias_specifier, &self.alias, tsconfig, ctx)?
             {
-                return Ok(Some(path));
+                ctx.candidates = None;
+                if let Some(path) =
+                    self.load_alias(cached_path, alias_specifier, &self.alias, tsconfig, ctx)?
+                {
+                    return Ok(Some(path));
+                }
             }
         }
         Ok(None)
@@ -1092,6 +1193,7 @@ impl ResolverImpl {
         if ctx.tsconfig_module_options.is_some() {
             return self.load_alias_or_file_with_tsconfig(cached_path, tsconfig, ctx);
         }
+        ctx.candidates = ctx.candidates.and_then(|count| count.checked_add(1));
         if let Some(path) = self.load_browser_field_or_alias(cached_path, tsconfig, ctx)? {
             return Ok(Some(path));
         }
@@ -1517,6 +1619,7 @@ impl ResolverImpl {
         else {
             return Ok(None);
         };
+        ctx.candidates = None;
         // Abort when resolving recursive module
         if module_specifier.is_some_and(|s| s == new_specifier) {
             return Ok(None);
@@ -1546,6 +1649,19 @@ impl ResolverImpl {
         self.require(&package_url, new_specifier, None, ctx).map(Some)
     }
 
+    /// The extensions to look for in place of the one of `cached_path`.
+    fn extension_alias_of(&self, cached_path: &CachedPath) -> Option<&[String]> {
+        if self.options.extension_alias.is_empty() {
+            return None;
+        }
+        let path_extension = path::extension(cached_path.path())?;
+        self.options
+            .extension_alias
+            .iter()
+            .find(|(ext, _)| OsStr::new(ext.trim_start_matches('.')) == path_extension)
+            .map(|(_, extensions)| extensions.as_slice())
+    }
+
     /// Given an extension alias map `{".js": [".ts", ".js"]}`,
     /// load the mapping instead of the provided extension
     ///
@@ -1560,22 +1676,9 @@ impl ResolverImpl {
         tsconfig: Option<&TsConfig>,
         ctx: &mut Ctx,
     ) -> ResolveResult {
-        if self.options.extension_alias.is_empty() {
-            return Ok(None);
-        }
-        let Some(path_extension) = cached_path.path().extension() else {
+        let Some(extensions) = self.extension_alias_of(cached_path) else {
             return Ok(None);
         };
-        let Some((_, extensions)) = self
-            .options
-            .extension_alias
-            .iter()
-            .find(|(ext, _)| OsStr::new(ext.trim_start_matches('.')) == path_extension)
-        else {
-            return Ok(None);
-        };
-        let path = cached_path.path();
-        let Some(filename) = path.file_name() else { return Ok(None) };
         ctx.with_fully_specified(true);
         for extension in extensions {
             let cached_path = cached_path.replace_extension(extension, &self.cache);
@@ -1592,6 +1695,8 @@ impl ResolverImpl {
             return Ok(None);
         }
         // Create a meaningful error message.
+        let path = cached_path.path();
+        let Some(filename) = path.file_name() else { return Ok(None) };
         let dir = path.parent().unwrap().to_path_buf();
         let filename_without_extension = Path::new(filename).with_extension("");
         let filename_without_extension = filename_without_extension.to_string_lossy();
@@ -2268,7 +2373,7 @@ impl ResolverImpl {
             return Ok(None);
         }
         // 1. Assert: url corresponds to an existing file.
-        let ext = cached_path.path().extension().and_then(|ext| ext.to_str());
+        let ext = path::extension(cached_path.path()).and_then(|ext| ext.to_str());
         match ext {
             // 2. If url ends in ".mjs", then
             //   1. Return "module".

@@ -14,6 +14,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::path::extension;
+
 /// Whether two file names that differ by case are different files.
 ///
 /// TypeScript asks the file system it runs on. This goes by what the platform does by default.
@@ -38,6 +40,9 @@ pub enum FileMatch {
 /// The `files`, `include` and `exclude` of a tsconfig, compiled to match file paths.
 #[derive(Clone, Debug, Default)]
 pub struct FileMatcher {
+    /// The directory that everything in `files` and `include` is in, as far as it has no
+    /// wildcards. Empty when there is none.
+    directory: Box<str>,
     /// `files`, with `/` separators.
     files: Box<[String]>,
     include: Box<[Pattern]>,
@@ -69,12 +74,15 @@ impl FileMatcher {
             };
             to_forward_slashes(path.to_string_lossy()).into_owned()
         };
+        let files = files.iter().map(|file| absolute(file)).collect::<Box<[_]>>();
+        let include = include
+            .iter()
+            .filter_map(|spec| Pattern::compile(&absolute(spec), Usage::Files))
+            .collect::<Box<[_]>>();
         Self {
-            files: files.iter().map(|file| absolute(file)).collect(),
-            include: include
-                .iter()
-                .filter_map(|spec| Pattern::compile(&absolute(spec), Usage::Files))
-                .collect(),
+            directory: common_directory(&files, &include).into(),
+            files,
+            include,
             exclude: exclude
                 .iter()
                 .filter_map(|spec| Pattern::compile(&absolute(spec), Usage::Exclude))
@@ -87,6 +95,12 @@ impl FileMatcher {
     ///
     /// [FileMatch::Relaxed] is only looked for when `relaxed` is set.
     pub fn file_match(&self, path: &str, relaxed: bool) -> FileMatch {
+        // Most tsconfigs that a file is looked up in are those of other projects.
+        if place_of(&self.directory, path) == Place::Outside
+            || (self.files.is_empty() && self.include.is_empty())
+        {
+            return FileMatch::None;
+        }
         // A file in `files` is listed whatever `include` and `exclude` say.
         if self.files.iter().any(|file| strings_equal(file, path)) {
             return FileMatch::Exact;
@@ -119,13 +133,67 @@ impl FileMatcher {
     }
 
     fn file_kind(&self, path: &str) -> FileKind {
-        match Path::new(path).extension().and_then(|extension| extension.to_str()) {
+        match extension(Path::new(path)).and_then(|extension| extension.to_str()) {
             Some("ts" | "tsx" | "mts" | "cts") => FileKind::Compiled,
             Some("js" | "jsx" | "mjs" | "cjs") if self.allow_js => FileKind::Compiled,
             Some("js" | "jsx" | "mjs" | "cjs") | None => FileKind::NotCompiled,
             Some(_) => FileKind::Other,
         }
     }
+}
+
+/// Finds the matchers that can list a file among many, most of which are for other directories.
+///
+/// It has an entry for each of `files` and for the directory of each pattern of `include`: its
+/// [hash](hash_step) and the number of the matcher, in order. A file can only be listed by a
+/// matcher with an entry for its path or for a directory it is in.
+#[derive(Debug)]
+pub struct FileMatcherIndex(Box<[(u32, u32)]>);
+
+impl FileMatcherIndex {
+    pub fn new(matchers: &[&FileMatcher]) -> Self {
+        let hash = |path: &str| path.bytes().fold(0, hash_step);
+        let mut entries = vec![];
+        for (number, matcher) in (0..).zip(matchers) {
+            entries.extend(matcher.files.iter().map(|file| (hash(file), number)));
+            let directories = matcher.include.iter().map(|pattern| &*pattern.directory);
+            entries.extend(directories.map(|directory| (hash(directory), number)));
+        }
+        entries.sort_unstable();
+        entries.dedup();
+        Self(entries.into())
+    }
+
+    /// The numbers of the matchers that can match `path`, in order. `None` when that is not
+    /// known, because names that are spelled differently can be the same.
+    pub fn candidates(&self, path: &str) -> Option<Vec<u32>> {
+        if !CASE_SENSITIVE || memchr::memmem::find(path.as_bytes(), b"//").is_some() {
+            return None;
+        }
+        let mut numbers = vec![];
+        let mut add = |hash| {
+            let start = self.0.partition_point(|entry| entry.0 < hash);
+            let entries = self.0[start..].iter().take_while(|entry| entry.0 == hash);
+            numbers.extend(entries.map(|entry| entry.1));
+        };
+        let mut hash = 0;
+        for byte in path.bytes() {
+            // Before the first `/`, this is a pattern without a directory.
+            if byte == b'/' {
+                add(hash);
+            }
+            hash = hash_step(hash, byte);
+        }
+        add(hash);
+        numbers.sort_unstable();
+        numbers.dedup();
+        Some(numbers)
+    }
+}
+
+/// Adds a byte to the hash of a path, which goes through those of the directories it is in.
+fn hash_step(hash: u32, byte: u8) -> u32 {
+    (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
 }
 
 /// What a file is to a tsconfig, going by its extension.
@@ -159,6 +227,11 @@ enum Usage {
 #[derive(Clone, Debug)]
 struct Pattern {
     components: Box<[Component]>,
+    /// The names before the first wildcard as one path, nearly always the directory of the
+    /// tsconfig and something in it. Empty when there is none, or when it is a network path.
+    directory: Box<str>,
+    /// How many of `components` are in `directory`.
+    directory_components: usize,
     /// Whether the pattern spells out how the names of the files it matches end, as `*.vue`
     /// and `App.vue` do and `*` does not.
     names_extension: bool,
@@ -245,12 +318,40 @@ impl Pattern {
             }
             Some(Component::DoubleAsterisk) | None => false,
         };
-        Some(Self { components: components.into(), names_extension })
+        let mut directory = String::new();
+        let mut directory_components = 0;
+        // After a leading `/`, whose component is empty.
+        if let [Component::Literal(root), names @ ..] = components.as_slice()
+            && root.is_empty()
+        {
+            for name in names {
+                let Component::Literal(name) = name else { break };
+                directory.push('/');
+                directory.push_str(name);
+                directory_components += 1;
+            }
+            if directory_components > 0 {
+                directory_components += 1;
+            }
+        }
+        Some(Self {
+            components: components.into(),
+            directory: directory.into(),
+            directory_components,
+            names_extension,
+        })
     }
 
     /// MATCH_PATH
     fn matches(&self, path: &str, usage: Usage) -> bool {
-        self.matches_from(path, 0, 0, usage)
+        // The names of `directory` match all at once, or one of them does not.
+        match place_of(&self.directory, path) {
+            Place::Inside => {
+                self.matches_from(path, self.directory.len(), self.directory_components, usage)
+            }
+            Place::Outside => false,
+            Place::Unknown => self.matches_from(path, 0, 0, usage),
+        }
     }
 
     /// MATCH_PATH_INNER: whether the components from `index` on match `path` from `offset` on.
@@ -356,6 +457,59 @@ pub fn invalid_dot_dot_after_recursive_wildcard(spec: &str) -> bool {
 fn network_root(path: &str) -> Option<&str> {
     let server = path.strip_prefix("//")?;
     Some(&path[..2 + server.find('/').unwrap_or(server.len())])
+}
+
+/// Where a path is, going by a directory without wildcards.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The path is the directory or in it.
+    Inside,
+    Outside,
+    /// The names have to be compared one by one.
+    Unknown,
+}
+
+fn place_of(directory: &str, path: &str) -> Place {
+    let directory = directory.as_bytes();
+    if directory.is_empty() {
+        return Place::Unknown;
+    }
+    let common = common_prefix_len(directory, path.as_bytes());
+    let next = path.as_bytes().get(common);
+    if common == directory.len() && matches!(next, None | Some(b'/')) {
+        return Place::Inside;
+    }
+    // The names before differ in nothing, and this one does, unless it is a second `/` in
+    // `path`, which the other names may follow.
+    let is_second_slash = next == Some(&b'/') && common > 0 && directory[common - 1] == b'/';
+    if CASE_SENSITIVE && !is_second_slash { Place::Outside } else { Place::Unknown }
+}
+
+/// The innermost directory that has all of `files` and everything `include` can match in it.
+/// Empty when that is the root, or not known.
+fn common_directory<'a>(files: &'a [String], include: &'a [Pattern]) -> &'a str {
+    let parent = |file: &'a String| file.rfind('/').map_or("", |separator| &file[..separator]);
+    files
+        .iter()
+        .map(parent)
+        .chain(include.iter().map(|pattern| &*pattern.directory))
+        .reduce(|a, b| {
+            let common = common_prefix_len(a.as_bytes(), b.as_bytes());
+            let ends = |path: &str| matches!(path.as_bytes().get(common), None | Some(b'/'));
+            if ends(a) && ends(b) {
+                return &a[..common];
+            }
+            let separator = memchr::memrchr(b'/', &a.as_bytes()[..common]);
+            &a[..separator.unwrap_or(0)]
+        })
+        .unwrap_or_default()
+}
+
+/// How many bytes `a` and `b` begin with that are the same.
+fn common_prefix_len(a: &[u8], b: &[u8]) -> usize {
+    let chunks = a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0);
+    let start = chunks.take_while(|(a, b)| a == b).count() * 8;
+    start + a[start..].iter().zip(&b[start..]).take_while(|(a, b)| a == b).count()
 }
 
 /// NEXT_PATH_COMPONENT: the component of `path` at `offset`, and the offset after it.
@@ -478,4 +632,150 @@ fn has_min_js_suffix(name: &str) -> bool {
         .checked_sub(SUFFIX.len())
         .and_then(|start| name.get(start..))
         .is_some_and(|end| strings_equal(end, SUFFIX))
+}
+
+/// Comparing the directory of a pattern at once has to give what going name by name gives.
+#[test]
+fn directory_of_pattern() {
+    let specs = [
+        "/",
+        "/a",
+        "/a/b",
+        "/a/b/",
+        "/a/b.ts",
+        "/a/b/*",
+        "/a/b/**/*",
+        "/a/**/b/*",
+        "/a/bc/c/**/*",
+        "/longer/names/than/eight/bytes/**/*",
+        "/**/*",
+        "/*/b",
+        "//a/b/*",
+        "a/b/*",
+    ];
+    let names = ["a", "b", "bc", "B", "b.ts", "", "longer", "names", "than", "eight", "bytes"];
+    let mut paths = vec![String::new(), "/longer/names/than/eight/bytes/a.ts".to_string()];
+    for first in names {
+        for second in names {
+            for third in names {
+                let path = format!("/{first}/{second}/{third}");
+                paths.extend([path[1..].to_string(), path.clone() + "/", path + "/c/d.ts"]);
+                paths.push(format!("/{first}/{second}"));
+                paths.push(format!("/longer/names/{first}/{second}/{third}"));
+            }
+        }
+    }
+    let mut matched = 0;
+    for spec in specs {
+        for usage in [Usage::Files, Usage::Relaxed, Usage::Exclude] {
+            let Some(pattern) = Pattern::compile(spec, usage) else { continue };
+            for path in &paths {
+                let expected = pattern.matches_from(path, 0, 0, usage);
+                assert_eq!(pattern.matches(path, usage), expected, "{spec} {path}");
+                matched += usize::from(expected);
+            }
+        }
+    }
+    assert!(matched > 1000, "{matched}");
+}
+
+/// Going by the directory that all of `files` and `include` are in does not change what matches.
+#[test]
+fn directory_of_matcher() {
+    // A path without a drive is not absolute on Windows.
+    const ROOT: &str = if cfg!(windows) { "C:" } else { "" };
+    let entries = ["/a/b/**/*", "/a/bc/*.ts", "/a/b", "/a/b/c/x.ts", "/**/c", "/d/*", "//a/b/*"];
+    let names = ["a", "b", "bc", "c", "d", "", "x.ts", "x.vue"];
+    let mut paths = vec![];
+    for first in names {
+        for second in names {
+            for third in names {
+                paths.push(format!("{ROOT}/{first}/{second}/{third}"));
+                paths.push(format!("{ROOT}/{first}/{second}/{third}/x.ts"));
+            }
+        }
+    }
+    let rooted = |path: &str| PathBuf::from(format!("{ROOT}{path}"));
+    let directory = |files: &[&str], include: &[&str]| {
+        let rooted = |paths: &[&str]| paths.iter().map(|path| rooted(path)).collect::<Vec<_>>();
+        FileMatcher::new(&rooted(files), &rooted(include), &[], false).directory.to_string()
+    };
+    // The patterns have no directory to compare when they begin with a drive.
+    let expected = |directory| if cfg!(windows) { "" } else { directory };
+    assert_eq!(directory(&[], &["/a/b/**/*", "/a/b/*"]), expected("/a/b"));
+    assert_eq!(directory(&["/a/b/c/x.ts"], &["/a/b/**/*"]), expected("/a/b"));
+    assert_eq!(directory(&[], &["/a/b/*", "/a/bc/*"]), expected("/a"));
+    assert_eq!(directory(&["/x.ts"], &["/a/b/*"]), "");
+    assert_eq!(directory(&[], &["/a/b/*", "/**/c"]), "");
+
+    let mut matched = 0;
+    for first in entries {
+        for second in entries {
+            let (first, second) = (rooted(first), rooted(second));
+            for (files, include) in [
+                (vec![], vec![]),
+                (vec![first.clone(), second.clone()], vec![]),
+                (vec![first.clone()], vec![second.clone()]),
+                (vec![], vec![first, second]),
+            ] {
+                let with = FileMatcher::new(&files, &include, &[], false);
+                let without = FileMatcher { directory: "".into(), ..with.clone() };
+                for path in &paths {
+                    for relaxed in [false, true] {
+                        let expected = without.file_match(path, relaxed);
+                        let found = with.file_match(path, relaxed);
+                        assert_eq!(found, expected, "{files:?} {include:?} {path}");
+                        matched += usize::from(expected != FileMatch::None);
+                    }
+                }
+            }
+        }
+    }
+    assert!(matched > 1000, "{matched}");
+}
+
+/// The index finds every matcher that matches a file.
+#[test]
+fn matcher_index() {
+    let entries = ["/a/b/**/*", "/a/bc/*.ts", "/a/b", "/a/b/c/x.ts", "/**/c", "/d/*", "//a/b/*"];
+    let names = ["a", "b", "bc", "c", "d", "", "x.ts", "x.vue"];
+    let mut paths = vec![];
+    for first in names {
+        for second in names {
+            for third in names {
+                paths.push(format!("/{first}/{second}/{third}"));
+                paths.push(format!("/{first}/{second}/{third}/x.ts"));
+            }
+        }
+    }
+    let mut matchers = vec![FileMatcher::new(&[], &[], &[], false)];
+    for first in entries {
+        for second in entries {
+            let (first, second) = (PathBuf::from(first), PathBuf::from(second));
+            for (files, include) in [
+                (vec![first.clone(), second.clone()], vec![]),
+                (vec![first.clone()], vec![second.clone()]),
+                (vec![], vec![first, second]),
+            ] {
+                matchers.push(FileMatcher::new(&files, &include, &[], false));
+            }
+        }
+    }
+    let index = FileMatcherIndex::new(&matchers.iter().collect::<Vec<_>>());
+    let mut matched = 0;
+    for path in &paths {
+        let Some(candidates) = index.candidates(path) else {
+            assert!(!CASE_SENSITIVE || path.contains("//"), "{path}");
+            continue;
+        };
+        assert!(candidates.is_sorted());
+        assert!(candidates.len() < matchers.len(), "{path}");
+        for (number, matcher) in (0..).zip(&matchers) {
+            if matcher.file_match(path, true) != FileMatch::None {
+                assert!(candidates.contains(&number), "{matcher:?} {path}");
+                matched += 1;
+            }
+        }
+    }
+    assert!(!CASE_SENSITIVE || matched > 1000, "{matched}");
 }
