@@ -344,6 +344,20 @@ fn exports_match_the_normalized_subpath() {
             "{specifier}"
         );
     }
+}
+
+#[test]
+fn exports_of_the_package_a_path_leads_to() {
+    let fixture = super::fixture_root().join("pnp");
+    let package = fixture.join("linked-exports");
+
+    let resolver = Resolver::new(ResolveOptions {
+        cwd: Some(fixture.clone()),
+        yarn_pnp: true,
+        condition_names: vec!["node".into(), "require".into()],
+        ..ResolveOptions::default()
+    });
+    let resolve = |specifier: &str| resolver.resolve(&fixture, specifier).map(|r| r.full_path());
 
     // `..` leads to another package, whose `exports` apply
     for specifier in ["linked-same-name/../linked-exports/valid", "lib/../linked-exports/valid"] {
@@ -384,6 +398,12 @@ fn exports_match_the_normalized_subpath() {
             Ok(outer.join("inner/from-inner.js"))
         );
     }
+
+    // So is `portal-inner` in `portal-outer`, which are in a directory named `node_modules`
+    assert_eq!(
+        resolve("portal-outer/inner/feature"),
+        Ok(fixture.join("portals/node_modules/portal-outer/inner/from-inner.js"))
+    );
 
     // `pnpIgnorePatterns` has this directory, so the subpath is not normalized, as in Node
     let ignored = fixture.join("ignored");
@@ -436,9 +456,13 @@ fn nested_workspace_of_a_project_in_node_modules() {
         ..ResolveOptions::default()
     });
     let resolution = resolver.resolve(&project, "outer/inner/feature").map(|r| r.full_path());
+    // This file exists, but is in no package of the project
+    fs::write(root.join("node_modules/outside.js"), "").unwrap();
+    let outside = resolver.resolve(&project, "outer/../../outside.js").map(|r| r.full_path());
     fs::remove_dir_all(&root).unwrap();
     let path = resolution.unwrap();
     assert!(path.ends_with("outer/inner/from-inner.js"), "{}", path.display());
+    assert_eq!(outside, Err(NotFound("outer/../../outside.js".to_string())));
 }
 
 #[test]
@@ -495,6 +519,35 @@ fn failed_exports_do_not_change_the_file_lookup() {
     assert_eq!(resolution.path(), package.join("main.js"));
     assert_eq!(resolution.query(), Some("?caller"));
     assert_eq!(resolution.fragment(), Some("#keep"));
+
+    // The same for a package that refers to itself: `./broken` is `./missing.js?export#export`
+    let fallback_resolver = resolver.clone_with_options(ResolveOptions {
+        fallback: vec![(
+            "outer/tmp/../broken$".into(),
+            vec![AliasValue::from(fixture.join("outer/fallback.js").to_str().unwrap())],
+        )],
+        ..options.clone()
+    });
+    for directory in [fixture.clone(), fixture.join("outer")] {
+        let resolution =
+            fallback_resolver.resolve(&directory, "outer/tmp/../broken?caller#keep").unwrap();
+        assert_eq!(resolution.path(), fixture.join("outer/fallback.js"));
+        assert_eq!(resolution.query(), Some("?caller"));
+        assert_eq!(resolution.fragment(), Some("#keep"));
+    }
+
+    // `.` is exported as `./index`. Without a subpath, `fully_specified` does not apply.
+    let fully_specified_resolver =
+        resolver.clone_with_options(ResolveOptions { fully_specified: true, ..options.clone() });
+    for directory in [fixture.clone(), fixture.join("outer")] {
+        for specifier in ["outer", "outer/", "outer//", "outer/x/.."] {
+            assert_eq!(
+                fully_specified_resolver.resolve(&directory, specifier).map(|r| r.full_path()),
+                Ok(fixture.join("outer/index.js")),
+                "{specifier}"
+            );
+        }
+    }
 
     // `./shim#input` and `./shim` are redirected to a `./shim.js` each, and only the second one
     // exists. Trying it after the first is not a recursion.

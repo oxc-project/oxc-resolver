@@ -39,6 +39,7 @@ test('linked package with exports and another name', () => {
     'linked-same-name/../shared/lib.js',
     'outer/feature',
     'outer/inner/feature',
+    'portal-outer/inner/feature',
   ]) {
     const resolution = resolver.sync(directory, specifier)
     assert.strictEqual(resolution.path, pnpapi.resolveRequest(specifier, directory), specifier)

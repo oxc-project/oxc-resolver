@@ -737,9 +737,23 @@ __metadata:
     linked-same-name: "link:./linked-same-name"
     lodash.zip: "npm:^4.2.0"
     outer: "workspace:*"
+    portal-inner: "portal:./portals/node_modules/portal-outer/inner"
+    portal-outer: "portal:./portals/node_modules/portal-outer"
     pragmatic-drag-and-drop: "npm:@atlaskit/pragmatic-drag-and-drop@^1.5.2"
     preact: "npm:^10.28.2"
   languageName: unknown
+  linkType: soft
+
+"portal-inner@portal:./portals/node_modules/portal-outer/inner::locator=pnp%40workspace%3A.":
+  version: 0.0.0-use.local
+  resolution: "portal-inner@portal:./portals/node_modules/portal-outer/inner::locator=pnp%40workspace%3A."
+  languageName: node
+  linkType: soft
+
+"portal-outer@portal:./portals/node_modules/portal-outer::locator=pnp%40workspace%3A.":
+  version: 0.0.0-use.local
+  resolution: "portal-outer@portal:./portals/node_modules/portal-outer::locator=pnp%40workspace%3A."
+  languageName: node
   linkType: soft
 
 "preact@npm:^10.28.2":
