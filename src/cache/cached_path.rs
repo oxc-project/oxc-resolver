@@ -9,7 +9,10 @@ use std::{
 
 use once_cell::{race::OnceBox, sync::OnceCell as OnceLock};
 
-use super::{cache_impl::Cache, cached_meta::CachedMeta, thread_local::SCRATCH_PATH};
+use super::{
+    cache_impl::Cache, cached_choice::CachedChoice, cached_meta::CachedMeta,
+    thread_local::SCRATCH_PATH,
+};
 use crate::{
     FileMetadata, FileSystem, PackageJson, TsConfig,
     context::ResolveContext as Ctx,
@@ -28,6 +31,10 @@ pub struct CachedPathImpl {
     /// Cached `(is_file, is_dir)` filesystem metadata packed into one byte. See
     /// [`CachedMeta`] for the encoding and the rationale for skipping `OnceLock`.
     pub meta: CachedMeta,
+    /// What LOAD_AS_FILE finds for this path.
+    pub as_file: CachedChoice,
+    /// What LOAD_INDEX finds for this path.
+    pub index: CachedChoice,
     /// The cache entry of this path's canonical path. A path that is already canonical, the
     /// common case, points at itself. Only the pointer is stored: the canonical path is the key
     /// of the entry it points at, and is computed again should that entry be gone after a cache
@@ -68,6 +75,8 @@ impl CachedPathImpl {
             is_node_modules,
             inside_node_modules,
             meta: CachedMeta::new(),
+            as_file: CachedChoice::new(),
+            index: CachedChoice::new(),
             canonicalized: OnceLock::new(),
             directory: OnceBox::new(),
             resolved_tsconfig: OnceLock::new(),
