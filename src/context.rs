@@ -9,7 +9,7 @@ use crate::{
 };
 
 #[derive(Debug, Default, Clone)]
-pub struct ResolveContext {
+pub struct ResolveContext<'a> {
     pub fully_specified: bool,
 
     pub query: Option<String>,
@@ -30,7 +30,8 @@ pub struct ResolveContext {
 
     pub resolve_file: bool,
 
-    pub package_map_parent: Option<PathBuf>,
+    /// The importing file, for the first lookup in a package map.
+    pub package_map_parent: Option<&'a Path>,
 
     /// Matching an "imports" key that can end with the query or fragment of the request.
     pub imports_postfix: bool,
@@ -45,7 +46,7 @@ pub struct ResolveContext {
     pub dts_tsconfig: Option<Arc<TsConfig>>,
 }
 
-impl ResolveContext {
+impl ResolveContext<'_> {
     pub fn with_fully_specified(&mut self, yes: bool) {
         self.fully_specified = yes;
     }

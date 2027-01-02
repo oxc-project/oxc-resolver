@@ -49,7 +49,7 @@ impl ResolverImpl {
         // Step 6.a: derive PARENT_PACKAGE_ID from the importer. `resolve` supplies dirname(Y), while
         // the first `resolve_file` dispatch retains Y so file-valued package entries match Node.
         let package_map_parent = ctx.package_map_parent.take();
-        let parent_path = package_map_parent.as_deref().unwrap_or_else(|| cached_path.path());
+        let parent_path = package_map_parent.unwrap_or_else(|| cached_path.path());
         let result = (|| {
             let parent_package_id =
                 package_map.find_package_id(parent_path).map_err(|error| match error {
