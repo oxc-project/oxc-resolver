@@ -1,0 +1,9 @@
+{
+  "name": "outer",
+  "version": "0.0.0",
+  "private": true,
+  "exports": {
+    "./feature": "./from-outer.js",
+    "./inner/feature": "./from-outer.js"
+  }
+}

@@ -37,6 +37,8 @@ test('linked package with exports and another name', () => {
     'linked-same-name/x/file',
     'linked-same-name/../linked-exports/valid',
     'linked-same-name/../shared/lib.js',
+    'outer/feature',
+    'outer/inner/feature',
   ]) {
     const resolution = resolver.sync(directory, specifier)
     assert.strictEqual(resolution.path, pnpapi.resolveRequest(specifier, directory), specifier)
@@ -51,6 +53,8 @@ test('linked package with exports and another name', () => {
     'linked-same-name/x/../unexported',
     'linked-same-name/../linked-exports/missing',
     'linked-same-name/../linked-exports/main.js',
+    'lib/../linked-same-name/unexported',
+    'outer/inner/unexported',
   ]) {
     assert.throws(() => pnpapi.resolveRequest(specifier, directory))
     const resolution = resolver.sync(directory, specifier)

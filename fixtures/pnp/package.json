@@ -1,6 +1,10 @@
 {
   "name": "pnp",
   "packageManager": "yarn@4.17.1",
+  "workspaces": [
+    "outer",
+    "outer/inner"
+  ],
   "scripts": {
     "test": "yarn node index.test.mjs"
   },
@@ -16,6 +20,7 @@
     "linked-exports": "link:./linked-exports",
     "linked-same-name": "link:./linked-same-name",
     "lodash.zip": "^4.2.0",
+    "outer": "workspace:*",
     "pragmatic-drag-and-drop": "npm:@atlaskit/pragmatic-drag-and-drop@^1.5.2",
     "preact": "^10.28.2"
   }

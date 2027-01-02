@@ -357,6 +357,38 @@ fn exports_match_the_normalized_subpath() {
     ));
     assert_eq!(resolve("linked-same-name/../shared/lib.js"), Ok(fixture.join("shared/lib.js")));
 
+    // `exports` of a package that is not the requested one are enforced too
+    for specifier in ["lib/../linked-same-name/unexported", "outer/inner/unexported"] {
+        assert!(
+            matches!(
+                resolve(specifier),
+                Err(ResolveError::PackagePathNotExported { subpath, .. }) if subpath == "./unexported"
+            ),
+            "{specifier}"
+        );
+    }
+
+    // The workspace `inner` is nested in `outer`, which has the export `./inner/feature`
+    let outer = fixture.join("outer");
+    assert_eq!(resolve("outer/feature"), Ok(outer.join("from-outer.js")));
+    for directory in [&fixture, &outer] {
+        assert_eq!(
+            resolver.resolve(directory, "outer/inner/feature").map(|r| r.full_path()),
+            Ok(outer.join("inner/from-inner.js"))
+        );
+    }
+
+    // `pnpIgnorePatterns` has this directory, so the subpath is not normalized, as in Node
+    let ignored = fixture.join("ignored");
+    assert_eq!(
+        resolver.resolve(&ignored, "standalone/legal").map(|r| r.full_path()),
+        Ok(ignored.join("legal.js"))
+    );
+    assert!(matches!(
+        resolver.resolve(&ignored, "standalone/x/../legal"),
+        Err(ResolveError::PackagePathNotExported { .. })
+    ));
+
     // A package that refers to itself
     let same_name = fixture.join("linked-same-name");
     let resolve_self =
