@@ -4,8 +4,12 @@ use std::{
     collections::HashSet as StdHashSet,
     hash::{BuildHasherDefault, Hash, Hasher},
     io,
+    num::NonZeroU8,
     path::{Path, PathBuf},
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
 use dashmap::{DashMap, mapref::entry::Entry};
@@ -14,6 +18,7 @@ use once_cell::sync::OnceCell;
 use rustc_hash::FxHasher;
 
 use super::{
+    cached_choice::ResolverId,
     cached_path::{CachedPath, CachedPathImpl},
     hasher::IdentityHasher,
 };
@@ -21,7 +26,7 @@ use crate::{
     FileMetadata, FileSystem, PackageJson, ResolveError, ResolveOptions, TsConfig,
     context::ResolveContext as Ctx,
     package_map::PackageMapCache,
-    path::PathUtil,
+    path::{self, PathUtil},
     tsconfig::{BuiltPathsCache, TsconfigCacheable},
 };
 
@@ -38,6 +43,8 @@ pub struct Cache {
     #[cfg(feature = "yarn_pnp")]
     pub(crate) yarn_pnp_manifest: OnceCell<pnp::Manifest>,
     pub(crate) package_map: Box<PackageMapCache>,
+    /// How many resolvers were given a [ResolverId].
+    resolver_ids: AtomicU8,
 }
 
 impl Cache {
@@ -79,8 +86,8 @@ impl Cache {
                 return cached.clone();
             }
         }
-        let parent = path.parent().map(|p| self.value(p));
-        let is_node_modules = path.file_name().is_some_and(|name| name == "node_modules");
+        let parent = path::parent(path).map(|p| self.value(p));
+        let is_node_modules = path::file_name(path).is_some_and(|name| name == "node_modules");
         let inside_node_modules =
             is_node_modules || parent.as_ref().is_some_and(|parent| parent.inside_node_modules);
         let parent_weak = parent.as_ref().map(|p| Arc::downgrade(&p.0));
@@ -196,16 +203,18 @@ impl Cache {
         options: &ResolveOptions,
         ctx: &mut Ctx,
     ) -> Result<Option<Arc<PackageJson>>, ResolveError> {
-        let mut path = path.clone();
         // Go up directories when the querying path is not a directory
-        while !self.is_dir(&path, options.symlinks, ctx) {
-            if let Some(cv) = path.parent(self) {
-                path = cv;
-            } else {
-                break;
+        let mut directory: Option<CachedPath> = None;
+        loop {
+            let path = directory.as_ref().unwrap_or(path);
+            if self.is_dir(path, options.symlinks, ctx) {
+                return self.find_package_json_impl(path, options, ctx);
             }
+            let Some(parent) = path.parent(self) else {
+                return self.find_package_json_impl(path, options, ctx);
+            };
+            directory = Some(parent);
         }
-        self.find_package_json_impl(&path, options, ctx)
     }
 
     /// Find package.json of a path by traversing parent directories.
@@ -220,7 +229,8 @@ impl Cache {
         ctx: &mut Ctx,
     ) -> Result<Option<Arc<PackageJson>>, ResolveError> {
         // Change to `std::sync::OnceLock::get_or_try_init` when it is stable.
-        path.package_json
+        path.directory()
+            .package_json
             .get_or_try_init(|| {
                 let package_json_path = path.path.join("package.json");
                 let Ok(package_json_bytes) = self.fs.read(&package_json_path) else {
@@ -409,7 +419,15 @@ impl Cache {
             #[cfg(feature = "yarn_pnp")]
             yarn_pnp_manifest: OnceCell::new(),
             package_map: Box::default(),
+            resolver_ids: AtomicU8::new(0),
         }
+    }
+
+    /// An id for a resolver that uses this cache. `None` when there are no more of them.
+    pub(crate) fn resolver_id(&self) -> Option<ResolverId> {
+        let next = |id: u8| id.checked_add(1);
+        let last = self.resolver_ids.try_update(Ordering::Relaxed, Ordering::Relaxed, next).ok()?;
+        next(last).and_then(NonZeroU8::new).map(ResolverId)
     }
 
     /// Returns the canonical path, resolving all symbolic links.
@@ -465,7 +483,7 @@ impl Cache {
                 let parent_len = parent.path().as_os_str().len();
                 let normalized = if cfg!(not(target_family = "wasm"))
                     && Arc::ptr_eq(&parent_canonical.0, &parent.0)
-                    && path.path().file_name().is_some_and(|name| {
+                    && path::file_name(path.path()).is_some_and(|name| {
                         parent_len + 1 + name.len() == path_bytes.len()
                             && path_bytes[parent_len] == std::path::MAIN_SEPARATOR as u8
                             && path_bytes[parent_len - 1] != std::path::MAIN_SEPARATOR as u8
@@ -474,7 +492,7 @@ impl Cache {
                 } else {
                     // The tail of `path` below `parent` is its file name whenever it has one,
                     // which saves `strip_prefix` walking the components of both paths.
-                    let tail = path.path().file_name().map_or_else(
+                    let tail = path::file_name(path.path()).map_or_else(
                         || path.path().strip_prefix(parent.path()).unwrap(),
                         Path::new,
                     );

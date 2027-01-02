@@ -5,6 +5,7 @@
 //! * [normalize_path](https://docs.rs/normalize-path)
 use std::{
     cfg_select,
+    ffi::OsStr,
     path::{Component, Path, PathBuf},
 };
 
@@ -118,6 +119,11 @@ impl PathUtil for Path {
 // Non-generic body of [`PathUtil::normalize_with`]. Kept out of the generic method so it is
 // compiled once instead of once per `AsRef<Path>` argument type at the call sites.
 fn normalize_with_impl(base: &Path, subpath: &Path) -> PathBuf {
+    let mut ret = PathBuf::with_capacity(base.as_os_str().len() + 1 + subpath.as_os_str().len());
+    if join_plain(&mut ret, base, subpath) {
+        return ret;
+    }
+
     let mut components = subpath.components();
 
     let Some(head) = components.next() else { return subpath.to_path_buf() };
@@ -126,7 +132,7 @@ fn normalize_with_impl(base: &Path, subpath: &Path) -> PathBuf {
         return subpath.to_path_buf();
     }
 
-    let mut ret = base.to_path_buf();
+    ret.push(base);
     // Fold `head` in by hand rather than `std::iter::once(head).chain(components)`, whose
     // `Chain<Once<_>, Components>` adapter bloats the stack frame.
     push_normalized_component(&mut ret, head);
@@ -135,6 +141,142 @@ fn normalize_with_impl(base: &Path, subpath: &Path) -> PathBuf {
     }
 
     ret
+}
+
+/// Writes `base` joined with `subpath` to `ret`, for the shape that nearly every relative
+/// specifier and `package.json` target has: any number of `./` and `../`, and then names only.
+///
+/// The result is the one of [`push_normalized_component`] for each component of `subpath`. That
+/// walks over `ret` again for every `..` it pops and every name it pushes; here `base` is cut to
+/// the directory the names go in, and both parts are copied once.
+///
+/// Returns `false` and leaves `ret` as it is for any other shape: an absolute or empty `subpath`,
+/// a `.`, `..` or empty component after the first name, or one at the end of `base` where `..`
+/// has to look at it.
+#[cfg(unix)]
+pub fn join_plain(ret: &mut PathBuf, base: &Path, subpath: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut base = base.as_os_str().as_bytes();
+    let mut names = subpath.as_os_str().as_bytes();
+    if matches!(names, [] | [b'/', ..]) {
+        return false;
+    }
+    loop {
+        names = match names {
+            [b'.', b'.', b'/', tail @ ..] => {
+                let Some(parent) = plain_parent(base) else { return false };
+                base = parent;
+                tail
+            }
+            b".." => {
+                let Some(parent) = plain_parent(base) else { return false };
+                base = parent;
+                &[]
+            }
+            [b'.', b'/', tail @ ..] => tail,
+            b"." => &[],
+            _ => break,
+        };
+    }
+    // `dir/` is `dir`.
+    if let [tail @ .., b'/'] = names {
+        names = tail;
+    }
+    if !names.is_empty() {
+        let mut start = 0;
+        for end in memchr::memchr_iter(b'/', names).chain([names.len()]) {
+            if matches!(&names[start..end], b"" | b"." | b"..") {
+                return false;
+            }
+            start = end + 1;
+        }
+    }
+
+    ret.clear();
+    let ret = ret.as_mut_os_string();
+    ret.push(OsStr::from_bytes(base));
+    if !names.is_empty() {
+        if base.last().is_some_and(|last| *last != b'/') {
+            ret.push("/");
+        }
+        ret.push(OsStr::from_bytes(names));
+    }
+    true
+}
+
+#[cfg(not(unix))]
+pub fn join_plain(_ret: &mut PathBuf, _base: &Path, _subpath: &Path) -> bool {
+    false
+}
+
+/// The path that is left after [`PathBuf::pop`], for a `path` that ends with `/name`.
+#[cfg(unix)]
+fn plain_parent(path: &[u8]) -> Option<&[u8]> {
+    // There is nothing above the root.
+    if path == b"/" {
+        return Some(path);
+    }
+    let separator = memchr::memrchr(b'/', path)?;
+    if matches!(&path[separator + 1..], b"" | b"." | b"..") {
+        return None;
+    }
+    match &path[..separator] {
+        b"" => Some(b"/"),
+        // `pop` also removes the redundant components before the name.
+        b"." | [.., b'/'] | [.., b'/', b'.'] => None,
+        parent => Some(parent),
+    }
+}
+
+/// [`Path::parent`], found from the end of the path instead of from its components.
+#[inline]
+pub fn parent(path: &Path) -> Option<&Path> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        let bytes = path.as_os_str().as_bytes();
+        if bytes != b"/"
+            && let Some(parent) = plain_parent(bytes)
+        {
+            return Some(Path::new(OsStr::from_bytes(parent)));
+        }
+    }
+    path.parent()
+}
+
+/// [`Path::file_name`], found from the end of the path instead of from its components.
+#[inline]
+pub fn file_name(path: &Path) -> Option<&OsStr> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        let bytes = path.as_os_str().as_bytes();
+        let name = &bytes[memchr::memrchr(b'/', bytes).map_or(0, |separator| separator + 1)..];
+        // The name is further up when the path ends with one of these.
+        if !matches!(name, b"" | b"." | b"..") {
+            return Some(OsStr::from_bytes(name));
+        }
+    }
+    path.file_name()
+}
+
+/// [`Path::extension`], found the way [`file_name`] is.
+#[inline]
+pub fn extension(path: &Path) -> Option<&OsStr> {
+    cfg_select! {
+        unix => {
+            use std::os::unix::ffi::OsStrExt;
+
+            let name = file_name(path)?.as_bytes();
+            // A name that begins with its only `.` has no extension.
+            let dot = memchr::memrchr(b'.', name).filter(|dot| *dot > 0)?;
+            Some(OsStr::from_bytes(&name[dot + 1..]))
+        }
+        _ => path.extension(),
+    }
 }
 
 /// `Prefix`/`RootDir` can only be a `Components` iterator's first item, which callers consume
@@ -158,6 +300,58 @@ pub fn push_normalized_component(ret: &mut PathBuf, component: Component<'_>) {
             }
         }
         Component::Prefix(..) | Component::RootDir => unreachable!(),
+    }
+}
+
+/// The shortcuts have to do what std does, for every path they take.
+#[cfg(unix)]
+#[test]
+fn same_as_std() {
+    fn by_component(base: &Path, subpath: &Path) -> PathBuf {
+        let mut ret = base.to_path_buf();
+        for component in subpath.components() {
+            push_normalized_component(&mut ret, component);
+        }
+        ret
+    }
+
+    /// Every path of up to `len` of these parts.
+    fn paths(len: usize) -> Vec<String> {
+        const PARTS: [&str; 8] = ["/", ".", "..", "a", "b.js", ".c", "d.", "...x"];
+        let mut all = vec![String::new()];
+        let mut start = 0;
+        for _ in 0..len {
+            let end = all.len();
+            for index in start..end {
+                for part in PARTS {
+                    all.push(format!("{}{part}", all[index]));
+                }
+            }
+            start = end;
+        }
+        all
+    }
+
+    let (bases, subpaths) = (paths(2), paths(4));
+    let mut ret = PathBuf::from("unrelated");
+    let mut joined = 0;
+    for base in bases.iter().map(Path::new).chain([Path::new("/a/b/c"), Path::new("/a/./b//c")]) {
+        for subpath in subpaths.iter().map(Path::new) {
+            if join_plain(&mut ret, base, subpath) {
+                joined += 1;
+                let expected = by_component(base, subpath);
+                assert_eq!(ret.as_os_str(), expected.as_os_str(), "{base:?} {subpath:?}");
+            }
+        }
+    }
+    assert!(joined > 50_000, "{joined}");
+
+    for path in subpaths.iter().map(Path::new) {
+        assert_eq!(extension(path), path.extension(), "{path:?}");
+        assert_eq!(file_name(path), path.file_name(), "{path:?}");
+        // `Path` takes `a/./b` and `a/b` for the same.
+        let os_str = |path: Option<&Path>| path.map(|path| path.as_os_str().to_owned());
+        assert_eq!(os_str(parent(path)), os_str(path.parent()), "{path:?}");
     }
 }
 

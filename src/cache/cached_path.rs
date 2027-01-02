@@ -7,12 +7,16 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use once_cell::sync::OnceCell as OnceLock;
+use once_cell::{race::OnceBox, sync::OnceCell as OnceLock};
 
-use super::{cache_impl::Cache, cached_meta::CachedMeta, thread_local::SCRATCH_PATH};
+use super::{
+    cache_impl::Cache, cached_choice::CachedChoice, cached_meta::CachedMeta,
+    thread_local::SCRATCH_PATH,
+};
 use crate::{
-    FileMetadata, FileSystem, PackageJson, TsConfig, context::ResolveContext as Ctx,
-    path::push_normalized_component,
+    FileMetadata, FileSystem, PackageJson, TsConfig,
+    context::ResolveContext as Ctx,
+    path::{extension, join_plain, push_normalized_component},
 };
 
 #[derive(Clone)]
@@ -27,20 +31,36 @@ pub struct CachedPathImpl {
     /// Cached `(is_file, is_dir)` filesystem metadata packed into one byte. See
     /// [`CachedMeta`] for the encoding and the rationale for skipping `OnceLock`.
     pub meta: CachedMeta,
+    /// What LOAD_AS_FILE finds for this path.
+    pub as_file: CachedChoice,
+    /// What LOAD_INDEX finds for this path.
+    pub index: CachedChoice,
     /// The cache entry of this path's canonical path. A path that is already canonical, the
     /// common case, points at itself. Only the pointer is stored: the canonical path is the key
     /// of the entry it points at, and is computed again should that entry be gone after a cache
     /// clear.
     pub canonicalized: OnceLock<Weak<Self>>,
-    pub node_modules: OnceLock<Option<Weak<Self>>>,
-    pub package_json: OnceLock<Option<Arc<PackageJson>>>,
-    /// `tsconfig.json` found at path.
-    pub tsconfig: OnceLock<Option<Arc<TsConfig>>>,
+    /// What is looked for in a directory. Most paths are files, and many of those only names
+    /// that were tried, so the room for it is not in every entry.
+    directory: OnceBox<DirectoryCache>,
     /// `tsconfig.json` after resolving `references`, `files`, `include` and `extend`.
     pub resolved_tsconfig: OnceLock<Option<Arc<TsConfig>>>,
 }
 
+/// What a directory has in it.
+#[derive(Default)]
+pub struct DirectoryCache {
+    pub node_modules: OnceLock<Option<Weak<CachedPathImpl>>>,
+    pub package_json: OnceLock<Option<Arc<PackageJson>>>,
+    /// `tsconfig.json` found at path.
+    pub tsconfig: OnceLock<Option<Arc<TsConfig>>>,
+}
+
 impl CachedPathImpl {
+    pub fn directory(&self) -> &DirectoryCache {
+        self.directory.get_or_init(Box::default)
+    }
+
     pub fn new(
         hash: u64,
         path: Box<Path>,
@@ -55,10 +75,10 @@ impl CachedPathImpl {
             is_node_modules,
             inside_node_modules,
             meta: CachedMeta::new(),
+            as_file: CachedChoice::new(),
+            index: CachedChoice::new(),
             canonicalized: OnceLock::new(),
-            node_modules: OnceLock::new(),
-            package_json: OnceLock::new(),
-            tsconfig: OnceLock::new(),
+            directory: OnceBox::new(),
             resolved_tsconfig: OnceLock::new(),
         }
     }
@@ -115,7 +135,8 @@ impl CachedPath {
         cache: &Cache,
         ctx: &mut Ctx,
     ) -> Option<Self> {
-        self.node_modules
+        self.directory()
+            .node_modules
             .get_or_init(|| {
                 self.module_directory("node_modules", symlinks, cache, ctx)
                     .map(|cp| Arc::downgrade(&cp.0))
@@ -161,12 +182,18 @@ impl CachedPath {
     }
 
     pub(crate) fn replace_extension(&self, ext: &str, cache: &Cache) -> Self {
+        // `.js` is usually one of the extensions to try for `.js`.
+        if let Some(previous_extension) = extension(&self.path)
+            && ext.as_bytes().split_first() == Some((&b'.', previous_extension.as_encoded_bytes()))
+        {
+            return self.clone();
+        }
         SCRATCH_PATH.with_borrow_mut(|path| {
             path.clear();
             let s = path.as_mut_os_string();
             let self_len = self.path.as_os_str().len();
             let self_bytes = self.path.as_os_str().as_encoded_bytes();
-            let slice_to_copy = self.path.extension().map_or(self_bytes, |previous_extension| {
+            let slice_to_copy = extension(&self.path).map_or(self_bytes, |previous_extension| {
                 &self_bytes[..self_len - previous_extension.len() - 1]
             });
             // SAFETY: `slice_to_copy` is either all of `self_bytes` or a prefix of it that ends
@@ -188,6 +215,12 @@ impl CachedPath {
     }
 
     fn normalize_with_impl(&self, subpath: &Path, cache: &Cache) -> Self {
+        let plain = SCRATCH_PATH.with_borrow_mut(|path| {
+            join_plain(path, &self.path, subpath).then(|| cache.value(path))
+        });
+        if let Some(cached_path) = plain {
+            return cached_path;
+        }
         let mut components = subpath.components();
         let Some(head) = components.next() else { return cache.value(subpath) };
         if matches!(head, Component::Prefix(..) | Component::RootDir) {

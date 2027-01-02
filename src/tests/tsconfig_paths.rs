@@ -196,6 +196,68 @@ fn test_template_variable() {
     }
 }
 
+// Each tsconfig has its own `${configDir}`, also when they inherit one `paths` map, at any
+// distance and with the template in one target among others.
+#[test]
+#[cfg(not(target_os = "windows"))] // MemoryFS's path separator is always `/`.
+fn test_template_variable_in_inherited_paths() {
+    use super::memory_fs::MemoryFS;
+    use crate::ResolverGeneric;
+
+    let file_system = MemoryFS::new(&[
+        (
+            "/base/template.json",
+            r#"{ "compilerOptions": { "paths": {
+                "plain/*": ["./shared/*"],
+                "own/*": ["./missing/*", "${configDir}/src/*"]
+            } } }"#,
+        ),
+        ("/base/extends-template.json", r#"{ "extends": "./template.json" }"#),
+        ("/base/plain.json", r#"{ "compilerOptions": { "paths": { "own/*": ["./shared/*"] } } }"#),
+        ("/base/shared/x.ts", ""),
+        ("/a/tsconfig.json", r#"{ "extends": "../base/template.json" }"#),
+        ("/a/src/x.ts", ""),
+        ("/b/tsconfig.json", r#"{ "extends": "../base/extends-template.json" }"#),
+        ("/b/src/x.ts", ""),
+        // The later base wins, whichever of the two has the template.
+        ("/c/tsconfig.json", r#"{ "extends": ["../base/template.json", "../base/plain.json"] }"#),
+        ("/c/src/x.ts", ""),
+        ("/d/tsconfig.json", r#"{ "extends": ["../base/plain.json", "../base/template.json"] }"#),
+        ("/d/src/x.ts", ""),
+        // Its own `paths` replace the inherited ones.
+        (
+            "/e/tsconfig.json",
+            r#"{
+                "extends": "../base/plain.json",
+                "compilerOptions": { "paths": { "own/*": ["${configDir}/src/*"] } }
+            }"#,
+        ),
+        ("/e/src/x.ts", ""),
+    ]);
+    let resolver = ResolverGeneric::new_with_file_system(
+        file_system,
+        ResolveOptions {
+            tsconfig: Some(TsconfigDiscovery::Auto),
+            extensions: vec![".ts".into()],
+            ..ResolveOptions::default()
+        },
+    );
+
+    let pass = [
+        ("/a/src/x.ts", "own/x", "/a/src/x.ts"),
+        ("/a/src/x.ts", "plain/x", "/base/shared/x.ts"),
+        ("/b/src/x.ts", "own/x", "/b/src/x.ts"),
+        ("/b/src/x.ts", "plain/x", "/base/shared/x.ts"),
+        ("/c/src/x.ts", "own/x", "/base/shared/x.ts"),
+        ("/d/src/x.ts", "own/x", "/d/src/x.ts"),
+        ("/e/src/x.ts", "own/x", "/e/src/x.ts"),
+    ];
+    for (importer, request, expected) in pass {
+        let resolved_path = resolver.resolve_file(importer, request).map(|r| r.full_path());
+        assert_eq!(resolved_path, Ok(expected.into()), "{importer} {request}");
+    }
+}
+
 #[test]
 fn test_paths_nested_base() {
     let f = super::fixture_root().join("tsconfig");

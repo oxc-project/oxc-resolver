@@ -163,6 +163,36 @@ pub struct PackageJsonGeneric<S> {
     pub realpath: PathBuf,
 
     pub(crate) store: S,
+
+    /// Which keys the root object can have.
+    keys: KeyFilter,
+}
+
+/// A filter for the keys of an object: 64 bits, of which each key sets one.
+///
+/// Every file that is tried is looked up in the "browser" field, and most `package.json` files
+/// have none. This says so without comparing keys.
+#[derive(Clone, Copy, Default)]
+struct KeyFilter(u64);
+
+impl KeyFilter {
+    fn new<O: JsonObject>(object: &O) -> Self {
+        Self(object.iter().fold(0, |bits, (key, _)| bits | Self::bit(key)))
+    }
+
+    /// `false` when the object does not have `key`.
+    fn may_contain(self, key: &str) -> bool {
+        self.0 & Self::bit(key) != 0
+    }
+
+    /// The factor is one that keeps "browser" and the other fields the resolver reads apart from
+    /// the fields that are common in a `package.json`.
+    fn bit(key: &str) -> u64 {
+        let (Some(first), Some(last)) = (key.as_bytes().first(), key.as_bytes().last()) else {
+            return 1;
+        };
+        1 << (((usize::from(*first) + usize::from(*last)) * 9 + key.len()) % 64)
+    }
 }
 
 impl<S: PackageJsonBackend> fmt::Debug for PackageJsonGeneric<S> {
@@ -177,6 +207,19 @@ impl<S: PackageJsonBackend> fmt::Debug for PackageJsonGeneric<S> {
 }
 
 impl<S: PackageJsonBackend> PackageJsonGeneric<S> {
+    fn new(path: PathBuf, realpath: PathBuf, store: S) -> Self {
+        let keys = store.root().as_object().map(KeyFilter::new).unwrap_or_default();
+        Self { path, realpath, store, keys }
+    }
+
+    /// The value at `path` in the root object, see [`get_value_by_path`].
+    fn value_by_path(&self, path: &[String]) -> Option<&S::Value<'_>> {
+        if !self.keys.may_contain(path.first()?) {
+            return None;
+        }
+        get_value_by_path(self.store.root().as_object()?, path)
+    }
+
     /// Returns the path where the `package.json` was found.
     ///
     /// Contains the `package.json` filename.
@@ -211,6 +254,9 @@ impl<S: PackageJsonBackend> PackageJsonGeneric<S> {
     }
 
     fn field(&self, key: &str) -> Option<&S::Value<'_>> {
+        if !self.keys.may_contain(key) {
+            return None;
+        }
         self.store.root().as_object()?.get(key)
     }
 
@@ -307,10 +353,9 @@ impl<S: PackageJsonBackend> PackageJsonGeneric<S> {
         &'a self,
         main_fields: &'a [String],
     ) -> impl Iterator<Item = &'a str> + 'a {
-        let object = self.store.root().as_object();
         main_fields
             .iter()
-            .filter_map(move |main_field| object?.get(main_field.as_str()))
+            .filter_map(|main_field| self.field(main_field))
             .filter_map(JsonValue::as_str)
     }
 
@@ -323,10 +368,9 @@ impl<S: PackageJsonBackend> PackageJsonGeneric<S> {
         &'a self,
         exports_fields: &'a [Vec<String>],
     ) -> impl Iterator<Item = ImportsExportsEntryGeneric<'a, S::Value<'a>>> + 'a {
-        let object = self.store.root().as_object();
         exports_fields
             .iter()
-            .filter_map(move |object_path| get_value_by_path(object?, object_path))
+            .filter_map(|object_path| self.value_by_path(object_path))
             .map(ImportsExportsEntryGeneric)
     }
 
@@ -340,10 +384,9 @@ impl<S: PackageJsonBackend> PackageJsonGeneric<S> {
         imports_fields: &'a [Vec<String>],
     ) -> impl Iterator<Item = ImportsExportsMapGeneric<'a, <S::Value<'a> as JsonValue>::Object>> + 'a
     {
-        let object = self.store.root().as_object();
         imports_fields
             .iter()
-            .filter_map(move |object_path| get_value_by_path(object?, object_path))
+            .filter_map(|object_path| self.value_by_path(object_path))
             .filter_map(JsonValue::as_object)
             .map(ImportsExportsMapGeneric)
     }
@@ -352,10 +395,9 @@ impl<S: PackageJsonBackend> PackageJsonGeneric<S> {
         &'a self,
         alias_fields: &'a [Vec<String>],
     ) -> impl Iterator<Item = &'a <S::Value<'a> as JsonValue>::Object> + 'a {
-        let object = self.store.root().as_object();
         alias_fields
             .iter()
-            .filter_map(move |object_path| get_value_by_path(object?, object_path))
+            .filter_map(|object_path| self.value_by_path(object_path))
             // Only object is valid, all other types are invalid
             // https://github.com/webpack/enhanced-resolve/blob/3a28f47788de794d9da4d1702a3a583d8422cd48/lib/AliasFieldPlugin.js#L44-L52
             .filter_map(JsonValue::as_object)
@@ -444,7 +486,7 @@ impl<'a, V: JsonValue> ImportsExportsEntryGeneric<'a, V> {
     /// Classifies the keys in one pass. Keys starting with "." or "#" are subpaths.
     pub(crate) fn keys(&self) -> ExportsKeys {
         let Some(map) = self.as_map() else { return ExportsKeys::Conditions };
-        let mut keys = map.keys().map(|key| key.starts_with(['.', '#']));
+        let mut keys = map.keys().map(|key| matches!(key.as_bytes().first(), Some(b'.' | b'#')));
         match keys.next() {
             Some(first) if keys.any(|dot| dot != first) => ExportsKeys::Mixed,
             Some(true) => ExportsKeys::Subpaths,
@@ -489,4 +531,24 @@ impl<'a, O: JsonObject> ImportsExportsMapGeneric<'a, O> {
     ) -> impl Iterator<Item = (&'a str, ImportsExportsEntryGeneric<'a, O::Value>)> {
         self.0.iter().map(|(key, value)| (key, ImportsExportsEntryGeneric(value)))
     }
+}
+
+#[test]
+fn key_filter() {
+    let fs = <crate::FileSystemOs as crate::FileSystem>::new(
+        #[cfg(feature = "yarn_pnp")]
+        false,
+    );
+    let json = r#"{ "": 1, "é": 2, "browser": {}, "main": "a.js", "name": "b" }"#;
+    let path = PathBuf::from("/package.json");
+    let package_json =
+        PackageJson::parse(&fs, path.clone(), path, json.as_bytes().to_vec()).unwrap();
+    for key in ["", "é", "browser", "main", "name"] {
+        assert!(package_json.keys.may_contain(key), "{key}");
+        assert!(package_json.field(key).is_some(), "{key}");
+    }
+    for key in ["exports", "imports", "type", "r", "browse"] {
+        assert!(package_json.field(key).is_none(), "{key}");
+    }
+    assert!(!package_json.keys.may_contain("exports"));
 }

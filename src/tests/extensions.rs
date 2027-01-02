@@ -2,6 +2,8 @@
 
 use rustc_hash::FxHashSet;
 
+use std::path::Path;
+
 use crate::{EnforceExtension, Resolution, ResolveContext, ResolveError, ResolveOptions, Resolver};
 
 #[test]
@@ -146,4 +148,72 @@ fn extension_combinations() {
         let expected = f.join(expected_path);
         assert_eq!(resolved_path, Ok(expected), "{comment} {request} {expected_path}");
     }
+}
+
+// What is found for a path is remembered. It is not what another resolver finds that shares the
+// cache, nor what is found where the "browser" field or `alias` has something else.
+#[test]
+#[cfg(not(target_os = "windows"))] // MemoryFS's path separator is always `/`.
+fn found_again() {
+    use super::memory_fs::MemoryFS;
+    use crate::{AliasValue, ResolveContext, ResolverGeneric};
+
+    let file_system = MemoryFS::new(&[
+        ("/p/package.json", r#"{ "browser": { "./mapped.js": "./a", "./ignored.ts": false } }"#),
+        ("/p/a.js", ""),
+        ("/p/a.ts", ""),
+        ("/p/only.ts", ""),
+        ("/p/mapped.js", ""),
+        ("/p/ignored.ts", ""),
+        ("/p/dir/index.js", ""),
+        ("/p/dir/index.ts", ""),
+        ("/p/dir/main.ts", ""),
+    ]);
+    let options = ResolveOptions {
+        extensions: vec![".ts".into(), ".js".into()],
+        extension_alias: vec![(".js".into(), vec![".ts".into(), ".js".into()])],
+        alias_fields: vec![vec!["browser".into()]],
+        ..ResolveOptions::default()
+    };
+    let resolver = ResolverGeneric::new_with_file_system(file_system, options.clone());
+    let reversed = resolver.clone_with_options(ResolveOptions {
+        extensions: vec![".js".into(), ".ts".into()],
+        extension_alias: vec![],
+        main_files: vec!["main".into(), "index".into()],
+        ..options.clone()
+    });
+    let aliased = resolver.clone_with_options(ResolveOptions {
+        alias: vec![("/p/a.ts".into(), vec![AliasValue::from("/p/only.ts")])],
+        ..options
+    });
+
+    // What each of the three finds, where `None` is an error.
+    let data = [
+        ("./a", [Some("/p/a.ts"), Some("/p/a.js"), Some("/p/only.ts")]),
+        ("./a.js", [Some("/p/a.ts"), Some("/p/a.js"), Some("/p/only.ts")]),
+        ("./only", [Some("/p/only.ts"); 3]),
+        ("./only.js", [Some("/p/only.ts"), None, Some("/p/only.ts")]),
+        ("./dir", [Some("/p/dir/index.ts"), Some("/p/dir/main.ts"), Some("/p/dir/index.ts")]),
+        ("./mapped", [Some("/p/a.ts"), Some("/p/a.js"), Some("/p/only.ts")]),
+        ("./ignored", [None; 3]),
+        ("./missing", [None; 3]),
+    ];
+    for _ in 0..2 {
+        for (specifier, expected) in data {
+            for (resolver, expected) in [&resolver, &reversed, &aliased].into_iter().zip(expected) {
+                for _ in 0..2 {
+                    let found = resolver.resolve("/p", specifier).ok().map(|r| r.full_path());
+                    assert_eq!(found.as_deref(), expected.map(Path::new), "{specifier}");
+                }
+            }
+        }
+        resolver.clear_cache();
+    }
+
+    // The files that were looked for are reported each time.
+    resolver.resolve("/p", "./only.js").unwrap();
+    let mut context = ResolveContext::default();
+    resolver.resolve_with_context("/p", "./dir", None, &mut context).unwrap();
+    assert!(context.file_dependencies.contains(Path::new("/p/dir/index.ts")));
+    assert!(context.missing_dependencies.contains(Path::new("/p/dir.ts")));
 }
