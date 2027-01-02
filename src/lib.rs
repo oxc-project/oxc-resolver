@@ -726,11 +726,15 @@ impl ResolverImpl {
         if ctx.fragment.is_some() && ctx.query.is_none() {
             let specifier = parsed.path();
             let fragment = ctx.fragment.take().unwrap();
+            let fully_specified = ctx.fully_specified;
             let path = format!("{specifier}{fragment}");
             if let Ok(path) = self.require_without_parse(cached_path, &path, &path, tsconfig, ctx) {
                 return Ok((parsed, Some(path)));
             }
+            // The failed attempt can have set these, e.g. from the target of an export.
+            ctx.query = None;
             ctx.fragment.replace(fragment);
+            ctx.with_fully_specified(fully_specified);
         }
         Ok((parsed, None))
     }
@@ -1328,6 +1332,17 @@ impl ResolverImpl {
                 let cached_path = self.cache.value(&path);
                 let cached_path_string = cached_path.path().to_string_lossy();
 
+                let (_, package_subpath) = Self::parse_package_specifier(specifier);
+
+                // `load_package_self` skips the `exports` of an alias or git dependency, whose
+                // `name` differs, and goes on to the `browser` field, which an export precedes.
+                // For a package with the same `name`, it reports a subpath that is not exported.
+                if let Some(path) =
+                    self.load_pnp_package_exports(&path, specifier, package_subpath, tsconfig, ctx)?
+                {
+                    return Ok(Some(path));
+                }
+
                 let export_resolution =
                     self.load_package_self(&cached_path, specifier, tsconfig, ctx)?;
                 // can be found in pnp cached folder
@@ -1342,7 +1357,6 @@ impl ResolverImpl {
                     |(_, last)| last.strip_suffix('/').unwrap_or(last),
                 );
 
-                let (_, package_subpath) = Self::parse_package_specifier(specifier);
                 let inner_request = if pkg_name.is_empty() {
                     subpath.map_or_else(
                         || ".".to_string(),
@@ -1358,14 +1372,6 @@ impl ResolverImpl {
                     String::from("./")
                         + package_subpath.strip_prefix("/").unwrap_or(package_subpath)
                 };
-
-                // `load_package_self` skips the `exports` of an alias or git dependency, whose
-                // `name` differs.
-                if let Some(path) =
-                    self.load_pnp_package_exports(&path, specifier, package_subpath, tsconfig, ctx)?
-                {
-                    return Ok(Some(path));
-                }
 
                 // it could be a directory with `package.json` that redirects to another file,
                 // take `@atlaskit/pragmatic-drag-and-drop` for example, as described at import-js/eslint-import-resolver-typescript#409
@@ -1412,9 +1418,6 @@ impl ResolverImpl {
         else {
             return Ok(None);
         };
-        // A target that is tried and then skipped can leave its query and fragment behind.
-        let query = ctx.query.clone();
-        let fragment = ctx.fragment.clone();
         let dot_subpath = Self::dot_subpath(subpath);
         // Only matching can report that the subpath is not exported. The same error from loading
         // the target is about another package, e.g. one the `browser` field redirects to.
@@ -1426,12 +1429,7 @@ impl ResolverImpl {
             ctx,
         ) {
             Ok(Some(path)) => self.resolve_esm_match(specifier, &path, tsconfig, ctx),
-            Ok(None) => Ok(None),
-            Err(ResolveError::PackagePathNotExported { .. }) => {
-                ctx.query = query;
-                ctx.fragment = fragment;
-                Ok(None)
-            }
+            Ok(None) | Err(ResolveError::PackagePathNotExported { .. }) => Ok(None),
             Err(err) => Err(err),
         }
     }
@@ -2169,6 +2167,8 @@ impl ResolverImpl {
                 });
             }
             // 2. For each item targetValue in target, do
+            let query = ctx.query.clone();
+            let fragment = ctx.fragment.clone();
             for (i, target_value) in targets.iter().enumerate() {
                 // 1. Let resolved be the result of PACKAGE_TARGET_RESOLVE( packageURL, targetValue, patternMatch, isImports, conditions), continuing the loop on any Invalid Package Target error.
                 let resolved = self.package_target_resolve(
@@ -2181,6 +2181,12 @@ impl ResolverImpl {
                     tsconfig,
                     ctx,
                 );
+
+                // A target that is skipped must not leave its query and fragment behind.
+                if !matches!(resolved, Ok(Some(_))) {
+                    ctx.query.clone_from(&query);
+                    ctx.fragment.clone_from(&fragment);
+                }
 
                 // `NotFound` is exempt: it comes from re-resolving a bare `imports` target
                 // through the module system, which enhanced-resolve lets fall through to the

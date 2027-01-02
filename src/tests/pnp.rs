@@ -271,6 +271,17 @@ fn resolve_exports_of_package_with_another_name() {
         browser_resolver.resolve(&fixture, "linked-exports/browser"),
         Err(ResolveError::PackagePathNotExported { subpath, .. }) if subpath == "./dist/preact.js"
     ));
+
+    // The `browser` field of the package maps both requests to `./browser.js`. An export that
+    // matches comes first, as it does in `node_modules`.
+    assert_eq!(
+        browser_resolver.resolve(&fixture, "linked-exports/missing").map(|r| r.full_path()),
+        Err(NotFound("linked-exports/missing".to_string()))
+    );
+    assert_eq!(
+        browser_resolver.resolve(&fixture, "linked-exports/unexported").map(|r| r.full_path()),
+        Ok(package.join("browser.js"))
+    );
 }
 
 #[test]
@@ -292,6 +303,20 @@ fn failed_exports_do_not_change_the_file_lookup() {
     ] {
         let resolution = resolver.resolve(&fixture, specifier).unwrap();
         assert_eq!(resolution.path(), package.join("skipped.js"), "{specifier}");
+        assert_eq!(resolution.query(), query, "{specifier}");
+        assert_eq!(resolution.fragment(), fragment, "{specifier}");
+    }
+
+    // `./candidates` is `["lib/valid.js?skipped#skipped", "./lib/valid.js"]`. `./fragment#input`
+    // is an export of its own with a missing target, `./lib/missing.js?failed`, so the request is
+    // tried again as `./fragment` with the fragment `#input`.
+    for (specifier, query, fragment) in [
+        ("linked-exports/candidates", None, None),
+        ("linked-exports/candidates?query#input", Some("?query"), Some("#input")),
+        ("linked-exports/fragment#input", None, Some("#input")),
+    ] {
+        let resolution = resolver.resolve(&fixture, specifier).unwrap();
+        assert_eq!(resolution.path(), package.join("lib/valid.js"), "{specifier}");
         assert_eq!(resolution.query(), query, "{specifier}");
         assert_eq!(resolution.fragment(), fragment, "{specifier}");
     }
