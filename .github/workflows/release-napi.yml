@@ -236,6 +236,7 @@ jobs:
           cp package.json napi/package.json
           ./node_modules/.bin/napi create-npm-dirs
           ./node_modules/.bin/napi artifacts --npm-dir npm --build-output-dir napi
+          for dir in npm/*/; do cp LICENSE "$dir"; done
 
       - name: Publish npm packages as latest
         run: |
