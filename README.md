@@ -20,7 +20,6 @@
 
 [![Docs.rs][docs-badge]][docs-url]
 [![Build Status][ci-badge]][ci-url]
-[![CodSpeed Badge][codspeed-badge]][codspeed-url]
 [![Discord chat][discord-badge]][discord-url]
 [![MIT licensed][license-badge]][license-url]
 
@@ -414,8 +413,6 @@ Oxc partially copies code from the following projects.
 [license-url]: https://github.com/oxc-project/oxc-resolver/blob/main/LICENSE
 [ci-badge]: https://github.com/oxc-project/oxc-resolver/actions/workflows/ci.yml/badge.svg?event=push&branch=main
 [ci-url]: https://github.com/oxc-project/oxc-resolver/actions/workflows/ci.yml?query=event%3Apush+branch%3Amain
-[codspeed-badge]: https://img.shields.io/endpoint?url=https://codspeed.io/badge.json
-[codspeed-url]: https://codspeed.io/oxc-project/oxc-resolver
 [crates-badge]: https://img.shields.io/crates/dr/oxc_resolver
 [crates-url]: https://crates.io/crates/oxc_resolver
 [docs-badge]: https://img.shields.io/docsrs/oxc_resolver

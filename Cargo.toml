@@ -15,11 +15,11 @@ rust-version = "1.95.0"
 description = "ESM / CJS module resolution"
 
 [workspace.dependencies]
-oxc_resolver = { version = "11.25.0", path = "." }
+oxc_resolver = { version = "11.25.1", path = "." }
 
 [package]
 name = "oxc_resolver"
-version = "11.25.0"
+version = "11.25.1"
 authors.workspace = true
 categories.workspace = true
 edition.workspace = true
@@ -129,13 +129,13 @@ simd-json = { version = "0.19.0", default-features = false, features = ["runtime
 self_cell = "1" # Used by simd implementation for self-referential struct
 
 [dev-dependencies]
-criterion2 = { version = "3.0.3", default-features = false }
+criterion2 = { version = "3.2.0", default-features = false }
 dirs = { version = "7.0.0" }
 pico-args = "0.5.0"
 rayon = { version = "1.12.0" }
 regress = { version = "0.12" } # ECMAScript regex engine for testing `Restriction::Fn`
 vfs = "0.13.0" # for testing with in memory file system
-walkdir = "2" # for loading benchmark fixtures
+walkdir = "3" # for loading benchmark fixtures
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Storage", "Win32_Storage_FileSystem"] }
@@ -144,8 +144,6 @@ windows-sys = { version = "0.101.0", features = ["Win32_Storage", "Win32_Storage
 default = []
 ## [Yarn Plug'n'Play](https://yarnpkg.com/features/pnp)
 yarn_pnp = ["pnp"]
-# For codspeed benchmark
-codspeed = ["criterion2/codspeed"]
 
 [profile.dev]
 # Disabling debug info speeds up local and CI builds,

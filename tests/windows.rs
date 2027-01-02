@@ -27,6 +27,48 @@ fn junction(original: &Path, link: &Path) {
     assert!(output.unwrap().status.success());
 }
 
+/// Returns `path` with its drive letter replaced by `drive`.
+fn with_drive_letter(path: &Path, drive: char) -> PathBuf {
+    let path = path.to_str().unwrap();
+    PathBuf::from(format!("{drive}{}", &path[1..]))
+}
+
+/// A link target on the link's drive takes the link's drive-letter case, so a file has a single
+/// path whatever drive-letter case the caller and the link target use.
+/// <https://github.com/rolldown/rolldown/issues/12237>
+///
+/// Junction targets are absolute paths, so they can't be committed as a fixture.
+#[test]
+fn link_target_takes_link_drive_letter_case() {
+    let tmp = fs::canonicalize(env::temp_dir()).unwrap();
+    let tmp = PathBuf::from(tmp.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
+    let dir = tmp.join(format!("oxc-resolver-drive-letter-{}", std::process::id()));
+    _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    fs::write(dir.join("lib").join("index.js"), "").unwrap();
+
+    let drive = dir.to_str().unwrap().chars().next().unwrap();
+    let lower = with_drive_letter(&dir, drive.to_ascii_lowercase());
+    let upper = with_drive_letter(&dir, drive.to_ascii_uppercase());
+    junction(&lower.join("lib"), &dir.join("lower"));
+    junction(&upper.join("lib"), &dir.join("upper"));
+
+    let resolver = Resolver::default();
+    for context in [&lower, &upper] {
+        for specifier in ["./lower/index.js", "./upper/index.js"] {
+            // `Path` equality ignores the drive-letter case, so compare the strings.
+            assert_eq!(
+                resolver.resolve(context, specifier).map(|r| r.into_path_buf().into_os_string()),
+                Ok(context.join("lib").join("index.js").into_os_string()),
+                "{specifier} from {}",
+                context.display()
+            );
+        }
+    }
+
+    _ = fs::remove_dir_all(&dir);
+}
+
 /// A link target spelled with 8.3 short names resolves to the long path.
 /// <https://github.com/vitejs/vite/issues/24250>
 ///
