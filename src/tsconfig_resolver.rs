@@ -196,7 +196,8 @@ impl ResolverImpl {
         let span = tracing::debug_span!("find_tsconfig", path = %cached_path);
         let _enter = span.enter();
         cached_path
-            .resolved_tsconfig
+            .tsconfigs()
+            .resolved
             .get_or_try_init(|| {
                 // Like TypeScript, look for the project of the normalized path: `src/./a.ts`
                 // is the file that `files` and `include` list as `src/a.ts`.
@@ -204,7 +205,8 @@ impl ResolverImpl {
                     Some(path) => {
                         let cached_path = self.cache.value(&path);
                         cached_path
-                            .resolved_tsconfig
+                            .tsconfigs()
+                            .resolved
                             .get_or_try_init(|| self.find_tsconfig_impl(&cached_path))
                             .cloned()?
                     }
@@ -266,7 +268,8 @@ impl ResolverImpl {
             // Like TypeScript, look for `tsconfig.json` and then for `jsconfig.json`. The
             // directory remembers the first one it has.
             let mut tsconfig = cv
-                .tsconfig
+                .tsconfigs()
+                .found
                 .get_or_try_init(|| {
                     match self.load_tsconfig_in(&cv, "tsconfig.json", &mut ctx)? {
                         None => self.load_tsconfig_in(&cv, "jsconfig.json", &mut ctx),
@@ -300,7 +303,8 @@ impl ResolverImpl {
                 has_jsconfig_beside = false;
                 let jsconfig_path = self.cache.value(&cv.path().join("jsconfig.json"));
                 tsconfig = jsconfig_path
-                    .tsconfig
+                    .tsconfigs()
+                    .found
                     .get_or_try_init(|| self.load_tsconfig_at(&jsconfig_path, &mut ctx))
                     .cloned();
             }
@@ -364,7 +368,8 @@ impl ResolverImpl {
         // Cache the loaded tsconfig in /
         self.cache
             .value(Path::new("/"))
-            .tsconfig
+            .tsconfigs()
+            .found
             .get_or_try_init(|| {
                 let mut ctx = TsconfigResolveContext::default();
                 self.load_tsconfig(
@@ -688,11 +693,9 @@ impl ResolverImpl {
             ..ResolveOptions::default()
         }
         .sanitize();
-        let alias = crate::alias::compile_alias(&options.alias);
-        let fallback = crate::alias::compile_alias(&options.fallback);
         // Extends-resolution never toggles `yarn_pnp`, so reuse the same cache (and thus the
         // same underlying filesystem) rather than rebuilding it.
-        Self { options, cache: Arc::clone(&self.cache), alias, fallback }
+        Self::new(options, Arc::clone(&self.cache))
     }
 
     /// Resolves an `extends` target that is looked up in a package, with `resolve`.

@@ -131,6 +131,8 @@ pub type Resolver = ResolverGeneric<FileSystemOs>;
 pub struct ResolverImpl {
     options: ResolveOptions,
     cache: Arc<Cache>,
+    /// See [CachedPath::loaded].
+    id: u32,
     alias: CompiledAlias,
     fallback: CompiledAlias,
 }
@@ -165,24 +167,18 @@ impl<Fs: FileSystem + 'static> ResolverGeneric<Fs> {
     #[must_use]
     pub fn new(options: ResolveOptions) -> Self {
         let options = options.sanitize();
-        let alias = compile_alias(&options.alias);
-        let fallback = compile_alias(&options.fallback);
         let fs = cfg_select! {
             feature = "yarn_pnp" => Fs::new(options.yarn_pnp),
             _ => Fs::new(),
         };
         let cache = Arc::new(Cache::new(Arc::new(fs) as Arc<dyn FileSystem>));
-        let inner = ResolverImpl { options, cache, alias, fallback };
-        Self { inner, _marker: std::marker::PhantomData }
+        Self { inner: ResolverImpl::new(options, cache), _marker: std::marker::PhantomData }
     }
 
     pub fn new_with_file_system(file_system: Fs, options: ResolveOptions) -> Self {
         let options = options.sanitize();
-        let alias = compile_alias(&options.alias);
-        let fallback = compile_alias(&options.fallback);
         let cache = Arc::new(Cache::new(Arc::new(file_system) as Arc<dyn FileSystem>));
-        let inner = ResolverImpl { options, cache, alias, fallback };
-        Self { inner, _marker: std::marker::PhantomData }
+        Self { inner: ResolverImpl::new(options, cache), _marker: std::marker::PhantomData }
     }
 
     /// Clone the resolver, reusing the underlying cache when tsconfig, package map, and Yarn PnP
@@ -190,8 +186,6 @@ impl<Fs: FileSystem + 'static> ResolverGeneric<Fs> {
     #[must_use]
     pub fn clone_with_options(&self, options: ResolveOptions) -> Self {
         let options = options.sanitize();
-        let alias = compile_alias(&options.alias);
-        let fallback = compile_alias(&options.fallback);
         let can_share_cache = options.tsconfig == self.inner.options.tsconfig
             && options.package_map == self.inner.options.package_map;
         let cache = cfg_select! {
@@ -212,12 +206,19 @@ impl<Fs: FileSystem + 'static> ResolverGeneric<Fs> {
                 }
             },
         };
-        let inner = ResolverImpl { options, cache, alias, fallback };
-        Self { inner, _marker: std::marker::PhantomData }
+        Self { inner: ResolverImpl::new(options, cache), _marker: std::marker::PhantomData }
     }
 }
 
 impl ResolverImpl {
+    /// `options` are sanitized.
+    fn new(options: ResolveOptions, cache: Arc<Cache>) -> Self {
+        let id = cache.new_resolver_id();
+        let alias = compile_alias(&options.alias);
+        let fallback = compile_alias(&options.fallback);
+        Self { options, cache, id, alias, fallback }
+    }
+
     /// Returns the options.
     #[must_use]
     pub const fn options(&self) -> &ResolveOptions {
@@ -984,6 +985,39 @@ impl ResolverImpl {
         if self.options.resolve_to_context {
             return Ok(self.is_dir(cached_path, ctx).then(|| cached_path.clone()));
         }
+        // Every file that imports X gets the same, so X remembers it. Not when it depends on
+        // more than X: on what kind of request this is, or on a restriction, which can be a
+        // function. Nor when the files that were looked for have to be reported.
+        let remember = !specifier.ends_with('/')
+            && !ctx.fully_specified
+            && ctx.resolving_alias.is_none()
+            && ctx.tsconfig_module_options.is_none()
+            && ctx.file_dependencies.is_none()
+            && self.options.restrictions.is_empty();
+        if !remember {
+            return self.load_as_file_or_directory_impl(cached_path, specifier, tsconfig, ctx);
+        }
+        if let Some(loaded) = cached_path.loaded(self.id) {
+            return Ok(Some(loaded));
+        }
+        let depth = ctx.depth;
+        let loaded = self.load_as_file_or_directory_impl(cached_path, specifier, tsconfig, ctx)?;
+        // An alias or the "browser" field that maps one of the files makes another request.
+        if let Some(loaded) = &loaded
+            && ctx.depth == depth
+        {
+            let _ = cached_path.loaded.set((self.id, Arc::downgrade(&loaded.0)));
+        }
+        Ok(loaded)
+    }
+
+    fn load_as_file_or_directory_impl(
+        &self,
+        cached_path: &CachedPath,
+        specifier: &str,
+        tsconfig: Option<&TsConfig>,
+        ctx: &mut Ctx,
+    ) -> ResolveResult {
         if !specifier.ends_with('/')
             && let Some(path) = self.load_as_file(cached_path, tsconfig, ctx)?
         {
