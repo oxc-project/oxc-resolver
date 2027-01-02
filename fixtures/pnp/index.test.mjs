@@ -19,3 +19,19 @@ test('npm alias with exports', () => {
     assert.strictEqual(resolution.path, pnpapi.resolveRequest(specifier, directory))
   }
 })
+
+test('linked package with exports and another name', () => {
+  const resolver = new ResolverFactory({ conditionNames: ['node', 'require'] })
+  const directory = import.meta.dirname
+  const valid = resolver.sync(directory, 'linked-exports/valid')
+  assert.strictEqual(valid.path, pnpapi.resolveRequest('linked-exports/valid', directory))
+
+  // An export that matches is final, even though a file is named like the subpath
+  for (const subpath of ['missing', 'invalid']) {
+    const specifier = `linked-exports/${subpath}`
+    assert.throws(() => pnpapi.resolveRequest(specifier, directory))
+    const resolution = resolver.sync(directory, specifier)
+    assert.ok(resolution.error)
+    assert.strictEqual(resolution.path, undefined)
+  }
+})

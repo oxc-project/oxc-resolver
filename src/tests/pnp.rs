@@ -223,6 +223,96 @@ fn resolve_npm_protocol_alias_exports() {
     );
 }
 
+/// `linked-exports` is a linked package whose `package.json` has another name. Each of its
+/// exports has a file named like the subpath next to `package.json`, which the file lookup finds.
+#[test]
+fn resolve_exports_of_package_with_another_name() {
+    let fixture = super::fixture_root().join("pnp");
+    let package = fixture.join("linked-exports");
+
+    let options = ResolveOptions {
+        cwd: Some(fixture.clone()),
+        yarn_pnp: true,
+        condition_names: vec!["node".into(), "require".into()],
+        ..ResolveOptions::default()
+    };
+    let resolver = Resolver::new(options.clone());
+    let resolve = |specifier: &str| resolver.resolve(&fixture, specifier).map(|r| r.full_path());
+
+    assert_eq!(resolve("linked-exports/valid"), Ok(package.join("lib/valid.js")));
+
+    // An export matches, but its target is missing
+    assert_eq!(
+        resolve("linked-exports/missing"),
+        Err(NotFound("linked-exports/missing".to_string()))
+    );
+
+    // An export matches, but its target is invalid
+    assert_eq!(
+        resolve("linked-exports/invalid"),
+        Err(ResolveError::InvalidPackageTarget(
+            "lib/valid.js".to_string(),
+            "./invalid".to_string(),
+            package.join("package.json"),
+        ))
+    );
+
+    // Not exported: neither `.` nor the file is in `exports`
+    assert_eq!(resolve("linked-exports"), Ok(package.join("main.js")));
+    assert_eq!(resolve("linked-exports/lib/valid.js"), Ok(package.join("lib/valid.js")));
+
+    // The target is redirected to a file another package does not export. That error is not
+    // about `linked-exports/browser`, which is exported.
+    let browser_resolver = resolver.clone_with_options(ResolveOptions {
+        alias_fields: vec![vec!["browser".into()]],
+        ..options
+    });
+    assert!(matches!(
+        browser_resolver.resolve(&fixture, "linked-exports/browser"),
+        Err(ResolveError::PackagePathNotExported { subpath, .. }) if subpath == "./dist/preact.js"
+    ));
+}
+
+#[test]
+fn failed_exports_do_not_change_the_file_lookup() {
+    let fixture = super::fixture_root().join("pnp");
+    let package = fixture.join("linked-exports");
+
+    let options =
+        ResolveOptions { cwd: Some(fixture.clone()), yarn_pnp: true, ..ResolveOptions::default() };
+    let resolver = Resolver::new(options.clone());
+
+    // `./skipped` is `["lib/valid.js?skipped#skipped", null]`: the first target is invalid and
+    // skipped, the second makes the subpath not exported.
+    for (specifier, query, fragment) in [
+        ("linked-exports/skipped", None, None),
+        ("linked-exports/skipped?query", Some("?query"), None),
+        ("linked-exports/skipped?query#fragment", Some("?query"), Some("#fragment")),
+        ("linked-exports/skipped#fragment", None, Some("#fragment")),
+    ] {
+        let resolution = resolver.resolve(&fixture, specifier).unwrap();
+        assert_eq!(resolution.path(), package.join("skipped.js"), "{specifier}");
+        assert_eq!(resolution.query(), query, "{specifier}");
+        assert_eq!(resolution.fragment(), fragment, "{specifier}");
+    }
+
+    // With `extension_alias`, a target that is a directory turns `fully_specified` off. The
+    // request must not resolve to `directory.js`, which takes adding an extension.
+    let resolver = resolver.clone_with_options(ResolveOptions {
+        fully_specified: true,
+        extension_alias: vec![(".js".into(), vec![".ts".into(), ".js".into()])],
+        ..options
+    });
+    assert_eq!(
+        resolver.resolve(&fixture, "linked-exports/directory").map(|r| r.full_path()),
+        Err(NotFound("linked-exports/directory".to_string()))
+    );
+    assert_eq!(
+        resolver.resolve(&fixture, "linked-exports/skipped").map(|r| r.full_path()),
+        Err(NotFound("linked-exports/skipped".to_string()))
+    );
+}
+
 #[test]
 #[cfg(target_endian = "little")]
 fn resolve_global_cache() {

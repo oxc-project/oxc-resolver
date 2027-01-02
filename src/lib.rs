@@ -1360,15 +1360,10 @@ impl ResolverImpl {
                 };
 
                 // `load_package_self` skips the `exports` of an alias or git dependency, whose
-                // `name` differs. An error falls through, so files outside `exports` keep
-                // resolving. `as_path` trims PnP's trailing slash so the `package.json` is found.
-                if let Ok(Some(path)) = self.load_package_exports(
-                    specifier,
-                    package_subpath,
-                    &self.cache.value(path.components().as_path()),
-                    tsconfig,
-                    ctx,
-                ) {
+                // `name` differs.
+                if let Some(path) =
+                    self.load_pnp_package_exports(&path, specifier, package_subpath, tsconfig, ctx)?
+                {
                     return Ok(Some(path));
                 }
 
@@ -1394,6 +1389,50 @@ impl ResolverImpl {
 
             Ok(pnp::Resolution::Skipped) => Ok(None),
             Err(err) => Err(ResolveError::YarnPnpError(err)),
+        }
+    }
+
+    /// LOAD_PACKAGE_EXPORTS for the package directory PnP resolved to.
+    ///
+    /// Unlike [Self::load_package_exports], a subpath that is not exported is `None`, so that
+    /// files outside the `exports` of an alias keep resolving. An export that matches is final:
+    /// its target being invalid or missing is an error, as it is in Yarn.
+    #[cfg(feature = "yarn_pnp")]
+    fn load_pnp_package_exports(
+        &self,
+        package_path: &Path,
+        specifier: &str,
+        subpath: &str,
+        tsconfig: Option<&TsConfig>,
+        ctx: &mut Ctx,
+    ) -> ResolveResult {
+        // `as_path` trims PnP's trailing slash so the `package.json` is found.
+        let package_url = self.cache.value(package_path.components().as_path());
+        let Some(package_json) = self.cache.get_package_json(&package_url, &self.options, ctx)?
+        else {
+            return Ok(None);
+        };
+        // A target that is tried and then skipped can leave its query and fragment behind.
+        let query = ctx.query.clone();
+        let fragment = ctx.fragment.clone();
+        let dot_subpath = Self::dot_subpath(subpath);
+        // Only matching can report that the subpath is not exported. The same error from loading
+        // the target is about another package, e.g. one the `browser` field redirects to.
+        match self.package_exports_resolve_fields(
+            &package_url,
+            dot_subpath.as_ref(),
+            &package_json,
+            tsconfig,
+            ctx,
+        ) {
+            Ok(Some(path)) => self.resolve_esm_match(specifier, &path, tsconfig, ctx),
+            Ok(None) => Ok(None),
+            Err(ResolveError::PackagePathNotExported { .. }) => {
+                ctx.query = query;
+                ctx.fragment = fragment;
+                Ok(None)
+            }
+            Err(err) => Err(err),
         }
     }
 
