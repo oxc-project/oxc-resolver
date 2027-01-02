@@ -1,0 +1,6 @@
+{
+  "name": "shim-missing",
+  "browser": {
+    "./index.js": "./shim.js"
+  }
+}

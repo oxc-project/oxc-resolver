@@ -21,6 +21,8 @@
       "./lib/valid.js"
     ],
     "./fragment": "./lib/valid.js",
-    "./fragment#input": "./lib/missing.js?failed"
+    "./fragment#input": "./lib/missing.js?failed",
+    "./shim": "./shim/index.js",
+    "./shim#input": "./shim-missing/index.js"
   }
 }

@@ -45,7 +45,33 @@ pub struct ResolveContext {
     pub dts_tsconfig: Option<Arc<TsConfig>>,
 }
 
+/// The parts of [ResolveContext] that a failed attempt must not change for the next one.
+#[derive(Debug)]
+pub struct RequestState {
+    fully_specified: bool,
+    query: Option<String>,
+    fragment: Option<String>,
+    resolving_alias: Option<String>,
+}
+
 impl ResolveContext {
+    pub fn request_state(&self) -> RequestState {
+        RequestState {
+            fully_specified: self.fully_specified,
+            query: self.query.clone(),
+            fragment: self.fragment.clone(),
+            resolving_alias: self.resolving_alias.clone(),
+        }
+    }
+
+    /// `depth` is left as it is: it bounds the work of all attempts together.
+    pub fn restore_request_state(&mut self, state: RequestState) {
+        self.fully_specified = state.fully_specified;
+        self.query = state.query;
+        self.fragment = state.fragment;
+        self.resolving_alias = state.resolving_alias;
+    }
+
     pub fn with_fully_specified(&mut self, yes: bool) {
         self.fully_specified = yes;
     }

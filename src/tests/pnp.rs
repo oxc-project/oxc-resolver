@@ -3,7 +3,7 @@
 //! enhanced_resolve's test <https://github.com/webpack/enhanced-resolve/blob/main/test/pnp.test.js>
 //! cannot be ported over because it uses mocks on `pnpApi` provided by the runtime.
 
-use crate::{ResolveError, ResolveError::NotFound, ResolveOptions, Resolver};
+use crate::{AliasValue, ResolveError, ResolveError::NotFound, ResolveOptions, Resolver};
 
 #[test]
 fn pnp_basic() {
@@ -241,6 +241,28 @@ fn resolve_exports_of_package_with_another_name() {
 
     assert_eq!(resolve("linked-exports/valid"), Ok(package.join("lib/valid.js")));
 
+    // Yarn normalizes the subpath before it reads `exports`
+    for specifier in [
+        "linked-exports//valid",
+        "linked-exports/./valid",
+        "linked-exports/valid/.",
+        "linked-exports/x/../valid",
+        "linked-exports/../linked-exports/valid",
+    ] {
+        assert_eq!(resolve(specifier), Ok(package.join("lib/valid.js")), "{specifier}");
+    }
+    for (specifier, normalized) in [
+        ("preact/", "preact"),
+        ("preact//", "preact"),
+        ("preact/x/..", "preact"),
+        ("preact//devtools", "preact/devtools"),
+    ] {
+        let expected = resolve(normalized).unwrap();
+        assert_eq!(resolve(specifier), Ok(expected), "{specifier}");
+    }
+    // A path outside the package is not looked up in its `exports`
+    assert_eq!(resolve("linked-exports/../shared/lib.js"), Ok(fixture.join("shared/lib.js")));
+
     // An export matches, but its target is missing
     assert_eq!(
         resolve("linked-exports/missing"),
@@ -320,6 +342,31 @@ fn failed_exports_do_not_change_the_file_lookup() {
         assert_eq!(resolution.query(), query, "{specifier}");
         assert_eq!(resolution.fragment(), fragment, "{specifier}");
     }
+
+    // `fallback` gets the query and fragment of the request, not `?failed`. The `#` is escaped to
+    // only look for the export `./fragment#input`.
+    let fallback_resolver = resolver.clone_with_options(ResolveOptions {
+        fallback: vec![(
+            "linked-exports/fragment#input$".into(),
+            vec![AliasValue::from("./linked-exports/main.js")],
+        )],
+        ..options.clone()
+    });
+    let resolution =
+        fallback_resolver.resolve(&fixture, "linked-exports/fragment\0#input?caller#keep").unwrap();
+    assert_eq!(resolution.path(), package.join("main.js"));
+    assert_eq!(resolution.query(), Some("?caller"));
+    assert_eq!(resolution.fragment(), Some("#keep"));
+
+    // `./shim#input` and `./shim` are redirected to a `./shim.js` each, and only the second one
+    // exists. Trying it after the first is not a recursion.
+    let browser_resolver = resolver.clone_with_options(ResolveOptions {
+        alias_fields: vec![vec!["browser".into()]],
+        ..options.clone()
+    });
+    let resolution = browser_resolver.resolve(&fixture, "linked-exports/shim#input").unwrap();
+    assert_eq!(resolution.path(), package.join("shim/shim.js"));
+    assert_eq!(resolution.fragment(), Some("#input"));
 
     // With `extension_alias`, a target that is a directory turns `fully_specified` off. The
     // request must not resolve to `directory.js`, which takes adding an extension.

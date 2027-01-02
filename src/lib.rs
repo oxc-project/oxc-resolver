@@ -725,16 +725,13 @@ impl ResolverImpl {
         // There is an edge-case where a request with # can be a path or a fragment -> try both
         if ctx.fragment.is_some() && ctx.query.is_none() {
             let specifier = parsed.path();
+            let state = ctx.request_state();
             let fragment = ctx.fragment.take().unwrap();
-            let fully_specified = ctx.fully_specified;
             let path = format!("{specifier}{fragment}");
             if let Ok(path) = self.require_without_parse(cached_path, &path, &path, tsconfig, ctx) {
                 return Ok((parsed, Some(path)));
             }
-            // The failed attempt can have set these, e.g. from the target of an export.
-            ctx.query = None;
-            ctx.fragment.replace(fragment);
-            ctx.with_fully_specified(fully_specified);
+            ctx.restore_request_state(state);
         }
         Ok((parsed, None))
     }
@@ -1418,10 +1415,14 @@ impl ResolverImpl {
         else {
             return Ok(None);
         };
-        let dot_subpath = Self::dot_subpath(subpath);
+        let Some(subpath) = Self::normalize_pnp_subpath(&package_url, subpath) else {
+            return Ok(None);
+        };
+        let dot_subpath = Self::dot_subpath(&subpath);
+        let state = ctx.request_state();
         // Only matching can report that the subpath is not exported. The same error from loading
         // the target is about another package, e.g. one the `browser` field redirects to.
-        match self.package_exports_resolve_fields(
+        let result = match self.package_exports_resolve_fields(
             &package_url,
             dot_subpath.as_ref(),
             &package_json,
@@ -1431,7 +1432,41 @@ impl ResolverImpl {
             Ok(Some(path)) => self.resolve_esm_match(specifier, &path, tsconfig, ctx),
             Ok(None) | Err(ResolveError::PackagePathNotExported { .. }) => Ok(None),
             Err(err) => Err(err),
+        };
+        // The file lookup, or `fallback` after an error, goes on with the request as it was.
+        if !matches!(result, Ok(Some(_))) {
+            ctx.restore_request_state(state);
         }
+        result
+    }
+
+    /// Yarn joins the subpath to the package directory before it reads `exports`, which resolves
+    /// empty, `.` and `..` segments. A trailing slash is kept, except for the package itself.
+    ///
+    /// Returns `None` for a path outside the package.
+    #[cfg(feature = "yarn_pnp")]
+    fn normalize_pnp_subpath<'s>(
+        package_url: &CachedPath,
+        subpath: &'s str,
+    ) -> Option<Cow<'s, str>> {
+        if !subpath.split('/').skip(1).any(|segment| matches!(segment, "" | "." | "..")) {
+            return Some(Cow::Borrowed(subpath));
+        }
+        let package_path = package_url.path();
+        let inner = subpath.trim_start_matches('/');
+        if inner.is_empty() {
+            return Some(Cow::Borrowed(""));
+        }
+        let path = package_path.normalize_with(inner);
+        let mut normalized = String::with_capacity(subpath.len());
+        for component in path.strip_prefix(package_path).ok()?.components() {
+            normalized.push('/');
+            normalized.push_str(component.as_os_str().to_str()?);
+        }
+        if !normalized.is_empty() && subpath.ends_with('/') {
+            normalized.push('/');
+        }
+        Some(Cow::Owned(normalized))
     }
 
     fn get_module_directory(
