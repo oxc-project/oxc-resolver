@@ -13,6 +13,7 @@ mod simd;
 use std::{
     fmt,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 #[cfg(target_endian = "big")]
@@ -164,8 +165,9 @@ pub struct PackageJsonGeneric<S> {
 
     pub(crate) store: S,
 
-    /// Which keys the root object can have.
-    keys: KeyFilter,
+    /// Which keys the root object can have. Empty until one is looked up, which not every
+    /// `package.json` is read for.
+    keys: AtomicU64,
 }
 
 /// A filter for the keys of an object: 64 bits, of which each key sets one.
@@ -208,13 +210,22 @@ impl<S: PackageJsonBackend> fmt::Debug for PackageJsonGeneric<S> {
 
 impl<S: PackageJsonBackend> PackageJsonGeneric<S> {
     fn new(path: PathBuf, realpath: PathBuf, store: S) -> Self {
-        let keys = store.root().as_object().map(KeyFilter::new).unwrap_or_default();
-        Self { path, realpath, store, keys }
+        Self { path, realpath, store, keys: AtomicU64::new(0) }
+    }
+
+    /// `false` when the root object does not have `key`.
+    fn may_contain(&self, key: &str) -> bool {
+        let mut keys = KeyFilter(self.keys.load(Ordering::Relaxed));
+        if keys.0 == 0 {
+            keys = self.store.root().as_object().map(KeyFilter::new).unwrap_or_default();
+            self.keys.store(keys.0, Ordering::Relaxed);
+        }
+        keys.may_contain(key)
     }
 
     /// The value at `path` in the root object, see [`get_value_by_path`].
     fn value_by_path(&self, path: &[String]) -> Option<&S::Value<'_>> {
-        if !self.keys.may_contain(path.first()?) {
+        if !self.may_contain(path.first()?) {
             return None;
         }
         get_value_by_path(self.store.root().as_object()?, path)
@@ -254,7 +265,7 @@ impl<S: PackageJsonBackend> PackageJsonGeneric<S> {
     }
 
     fn field(&self, key: &str) -> Option<&S::Value<'_>> {
-        if !self.keys.may_contain(key) {
+        if !self.may_contain(key) {
             return None;
         }
         self.store.root().as_object()?.get(key)
@@ -544,11 +555,11 @@ fn key_filter() {
     let package_json =
         PackageJson::parse(&fs, path.clone(), path, json.as_bytes().to_vec()).unwrap();
     for key in ["", "é", "browser", "main", "name"] {
-        assert!(package_json.keys.may_contain(key), "{key}");
+        assert!(package_json.may_contain(key), "{key}");
         assert!(package_json.field(key).is_some(), "{key}");
     }
     for key in ["exports", "imports", "type", "r", "browse"] {
         assert!(package_json.field(key).is_none(), "{key}");
     }
-    assert!(!package_json.keys.may_contain("exports"));
+    assert!(!package_json.may_contain("exports"));
 }

@@ -21,6 +21,7 @@ use super::{
     cached_choice::ResolverId,
     cached_path::{CachedPath, CachedPathImpl},
     hasher::IdentityHasher,
+    thread_local::SCRATCH_PATH,
 };
 use crate::{
     FileMetadata, FileSystem, PackageJson, ResolveError, ResolveOptions, TsConfig,
@@ -232,17 +233,27 @@ impl Cache {
         path.directory()
             .package_json
             .get_or_try_init(|| {
-                let package_json_path = path.path.join("package.json");
-                let Ok(package_json_bytes) = self.fs.read(&package_json_path) else {
-                    if let Some(deps) = &mut ctx.missing_dependencies {
-                        deps.push(package_json_path);
-                    }
+                // Most directories have no `package.json`, so the path to look at is not
+                // allocated for each of them. The file system gets it out of its cell, as it may
+                // be one that resolves something itself.
+                let mut scratch_path = SCRATCH_PATH.take();
+                scratch_path.clear();
+                scratch_path.push(&path.path);
+                scratch_path.push("package.json");
+                let Ok(package_json_bytes) = self.fs.read(&scratch_path) else {
+                    ctx.add_missing_dependency(&scratch_path);
+                    SCRATCH_PATH.set(scratch_path);
                     return path.parent(self).map_or(Ok(None), |parent| {
                         self.find_package_json_impl(&parent, options, ctx)
                     });
                 };
+                let package_json_path = scratch_path.as_path().to_path_buf();
+                SCRATCH_PATH.set(scratch_path);
                 let real_path = if options.symlinks {
-                    self.canonicalize(path)?.join("package.json")
+                    cfg_select! {
+                        target_os = "windows" => self.canonicalize(path)?.join("package.json"),
+                        _ => self.canonicalize_impl(path)?.path().join("package.json"),
+                    }
                 } else {
                     package_json_path.clone()
                 };
