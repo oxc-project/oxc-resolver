@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     convert::AsRef,
     fmt,
     hash::{Hash, Hasher},
@@ -209,13 +210,22 @@ impl CachedPath {
 
     fn normalize_with_impl(&self, subpath: &Path, cache: &Cache) -> Self {
         let mut components = subpath.components();
-        let Some(head) = components.next() else { return cache.value(subpath) };
+        let Some(mut head) = components.next() else { return cache.value(subpath) };
         if matches!(head, Component::Prefix(..) | Component::RootDir) {
             return cache.value(subpath);
         }
+        // Leading `..` go to a parent, which the cache has.
+        let mut base = Cow::Borrowed(self);
+        while matches!(head, Component::ParentDir)
+            && let Some(parent) = base.parent(cache)
+        {
+            let Some(next) = components.next() else { return parent };
+            head = next;
+            base = Cow::Owned(parent);
+        }
         SCRATCH_PATH.with_borrow_mut(|path| {
             path.clear();
-            path.push(&self.path);
+            path.push(&base.path);
             // Fold `head` in by hand rather than `std::iter::once(head).chain(components)`, whose
             // `Chain<Once<_>, Components>` adapter bloats the stack frame.
             push_normalized_component(path, head);
