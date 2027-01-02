@@ -1,0 +1,9 @@
+{
+  "name": "remembered-file",
+  "browser": {
+    "./file.js": "./other.js"
+  },
+  "imports": {
+    "#file": "./file"
+  }
+}

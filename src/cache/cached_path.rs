@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use once_cell::sync::OnceCell as OnceLock;
+use once_cell::{race::OnceBox, sync::OnceCell as OnceLock};
 
 use super::{cache_impl::Cache, cached_meta::CachedMeta, thread_local::SCRATCH_PATH};
 use crate::{
@@ -34,10 +34,19 @@ pub struct CachedPathImpl {
     pub canonicalized: OnceLock<Weak<Self>>,
     pub node_modules: OnceLock<Option<Weak<Self>>>,
     pub package_json: OnceLock<Option<Arc<PackageJson>>>,
+    /// Apart, because no tsconfig is looked for at most paths.
+    tsconfigs: OnceBox<TsConfigs>,
+    /// The file that LOAD_AS_FILE or LOAD_AS_DIRECTORY found for this path, and the id of the
+    /// resolver that looked: resolvers that share a cache can find different files.
+    pub loaded: OnceLock<(u32, Weak<Self>)>,
+}
+
+#[derive(Default)]
+pub struct TsConfigs {
     /// `tsconfig.json` found at path.
-    pub tsconfig: OnceLock<Option<Arc<TsConfig>>>,
+    pub found: OnceLock<Option<Arc<TsConfig>>>,
     /// `tsconfig.json` after resolving `references`, `files`, `include` and `extend`.
-    pub resolved_tsconfig: OnceLock<Option<Arc<TsConfig>>>,
+    pub resolved: OnceLock<Option<Arc<TsConfig>>>,
 }
 
 impl CachedPathImpl {
@@ -58,9 +67,13 @@ impl CachedPathImpl {
             canonicalized: OnceLock::new(),
             node_modules: OnceLock::new(),
             package_json: OnceLock::new(),
-            tsconfig: OnceLock::new(),
-            resolved_tsconfig: OnceLock::new(),
+            tsconfigs: OnceBox::new(),
+            loaded: OnceLock::new(),
         }
+    }
+
+    pub fn tsconfigs(&self) -> &TsConfigs {
+        self.tsconfigs.get_or_init(Box::default)
     }
 }
 
@@ -127,6 +140,13 @@ impl CachedPath {
                     Some(self.push("node_modules", cache))
                 })
             })
+    }
+
+    /// What the resolver with this id found for this path, see [CachedPathImpl::loaded].
+    pub(crate) fn loaded(&self, resolver_id: u32) -> Option<Self> {
+        let (_, path) = self.loaded.get().filter(|(id, _)| *id == resolver_id)?;
+        // The entry it points at can be gone after a cache clear.
+        path.upgrade().map(Self)
     }
 
     pub(crate) fn push(&self, target: &str, cache: &Cache) -> Self {

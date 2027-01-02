@@ -1,0 +1,1 @@
+{ "name": "nested", "browser": { "./start.js": "./lib/x.js" } }

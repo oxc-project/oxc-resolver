@@ -19,6 +19,7 @@ mod modules;
 mod package_json;
 #[cfg(feature = "yarn_pnp")]
 mod pnp;
+mod remembered_file;
 mod resolution;
 mod resolve;
 mod restrictions;

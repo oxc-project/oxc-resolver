@@ -5,7 +5,10 @@ use std::{
     hash::{BuildHasherDefault, Hash, Hasher},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use dashmap::{DashMap, mapref::entry::Entry};
@@ -38,6 +41,7 @@ pub struct Cache {
     #[cfg(feature = "yarn_pnp")]
     pub(crate) yarn_pnp_manifest: OnceCell<pnp::Manifest>,
     pub(crate) package_map: Box<PackageMapCache>,
+    resolver_ids: AtomicU32,
 }
 
 impl Cache {
@@ -47,6 +51,11 @@ impl Cache {
         self.tsconfigs_built.clear();
         self.tsconfig_paths_built.clear();
         self.package_map.clear();
+    }
+
+    /// An id for a resolver that uses this cache, see [CachedPath::loaded].
+    pub(crate) fn new_resolver_id(&self) -> u32 {
+        self.resolver_ids.fetch_add(1, Ordering::Relaxed)
     }
 
     /// The underlying filesystem as a trait object.
@@ -409,6 +418,7 @@ impl Cache {
             #[cfg(feature = "yarn_pnp")]
             yarn_pnp_manifest: OnceCell::new(),
             package_map: Box::default(),
+            resolver_ids: AtomicU32::new(0),
         }
     }
 
