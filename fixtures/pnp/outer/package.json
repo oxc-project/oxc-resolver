@@ -1,0 +1,11 @@
+{
+  "name": "outer",
+  "version": "0.0.0",
+  "private": true,
+  "exports": {
+    ".": "./index",
+    "./feature": "./from-outer.js",
+    "./inner/feature": "./from-outer.js",
+    "./broken": "./missing.js?export#export"
+  }
+}

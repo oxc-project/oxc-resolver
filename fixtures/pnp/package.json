@@ -1,18 +1,28 @@
 {
   "name": "pnp",
   "packageManager": "yarn@4.17.1",
+  "workspaces": [
+    "outer",
+    "outer/inner"
+  ],
   "scripts": {
     "test": "yarn node index.test.mjs"
   },
   "dependencies": {
     "@atlaskit/pragmatic-drag-and-drop": "^1.5.2",
     "@custom/pragmatic-drag-and-drop": "npm:@atlaskit/pragmatic-drag-and-drop@^1.5.2",
+    "aliased-pathe": "npm:pathe@^2.0.3",
     "beachball": "^2.52.0",
     "custom-minimist": "npm:minimist@^1.2.8",
     "is-even": "^1.0.0",
     "is-odd": "^3.0.1",
     "lib": "link:./shared",
+    "linked-exports": "link:./linked-exports",
+    "linked-same-name": "link:./linked-same-name",
     "lodash.zip": "^4.2.0",
+    "outer": "workspace:*",
+    "portal-inner": "portal:./portals/node_modules/portal-outer/inner",
+    "portal-outer": "portal:./portals/node_modules/portal-outer",
     "pragmatic-drag-and-drop": "npm:@atlaskit/pragmatic-drag-and-drop@^1.5.2",
     "preact": "^10.28.2"
   }

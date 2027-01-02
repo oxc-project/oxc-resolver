@@ -37,6 +37,8 @@ pub struct Cache {
     pub(crate) tsconfig_paths_built: BuiltPathsCache,
     #[cfg(feature = "yarn_pnp")]
     pub(crate) yarn_pnp_manifest: OnceCell<pnp::Manifest>,
+    #[cfg(feature = "yarn_pnp")]
+    yarn_pnp_linked_packages: OnceCell<Vec<PathBuf>>,
     pub(crate) package_map: Box<PackageMapCache>,
 }
 
@@ -396,6 +398,20 @@ impl Cache {
             Ok(manifest)
         })
     }
+
+    /// The directories of the packages that [pnp::find_locator] leaves out.
+    #[cfg(feature = "yarn_pnp")]
+    pub(crate) fn get_yarn_pnp_linked_packages(&self, manifest: &pnp::Manifest) -> &[PathBuf] {
+        self.yarn_pnp_linked_packages.get_or_init(|| {
+            manifest
+                .package_registry_data
+                .values()
+                .flat_map(|references| references.values())
+                .filter(|package| package.discard_from_lookup)
+                .map(|package| package.package_location.clone())
+                .collect()
+        })
+    }
 }
 
 impl Cache {
@@ -408,6 +424,8 @@ impl Cache {
             tsconfig_paths_built: BuiltPathsCache::default(),
             #[cfg(feature = "yarn_pnp")]
             yarn_pnp_manifest: OnceCell::new(),
+            #[cfg(feature = "yarn_pnp")]
+            yarn_pnp_linked_packages: OnceCell::new(),
             package_map: Box::default(),
         }
     }

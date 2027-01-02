@@ -1,0 +1,6 @@
+{
+  "name": "linked-same-name",
+  "exports": {
+    "./x/*": "./lib/valid.js"
+  }
+}

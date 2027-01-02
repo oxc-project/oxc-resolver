@@ -82,6 +82,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"aliased-pathe@npm:pathe@^2.0.3":
+  version: 2.0.3
+  resolution: "pathe@npm:2.0.3"
+  checksum: 10c0/c118dc5a8b5c4166011b2b70608762e260085180bb9e33e80a50dcdb1e78c010b1624f4280c492c92b05fc276715a4c357d1f9edc570f8f1b3d90b6839ebaca1
+  languageName: node
+  linkType: hard
+
 "argparse@npm:^2.0.1":
   version: 2.0.1
   resolution: "argparse@npm:2.0.1"
@@ -357,6 +364,12 @@ __metadata:
   languageName: node
   linkType: hard
 
+"inner@workspace:outer/inner":
+  version: 0.0.0-use.local
+  resolution: "inner@workspace:outer/inner"
+  languageName: unknown
+  linkType: soft
+
 "is-arrayish@npm:^0.2.1":
   version: 0.2.1
   resolution: "is-arrayish@npm:0.2.1"
@@ -534,6 +547,18 @@ __metadata:
   languageName: node
   linkType: hard
 
+"linked-exports@link:./linked-exports::locator=pnp%40workspace%3A.":
+  version: 0.0.0-use.local
+  resolution: "linked-exports@link:./linked-exports::locator=pnp%40workspace%3A."
+  languageName: node
+  linkType: soft
+
+"linked-same-name@link:./linked-same-name::locator=pnp%40workspace%3A.":
+  version: 0.0.0-use.local
+  resolution: "linked-same-name@link:./linked-same-name::locator=pnp%40workspace%3A."
+  languageName: node
+  linkType: soft
+
 "lodash.zip@npm:^4.2.0":
   version: 4.2.0
   resolution: "lodash.zip@npm:4.2.0"
@@ -605,6 +630,12 @@ __metadata:
   checksum: 10c0/ffcef6fbb2692c3c40749f31ea2e22677a876daea92959b8a80b521d95cca7a668c884d8b2045d1d8ee7d56796aa405c405462af112a1477594cc63531baeb8f
   languageName: node
   linkType: hard
+
+"outer@workspace:*, outer@workspace:outer":
+  version: 0.0.0-use.local
+  resolution: "outer@workspace:outer"
+  languageName: unknown
+  linkType: soft
 
 "p-graph@npm:^1.1.2":
   version: 1.1.2
@@ -696,15 +727,33 @@ __metadata:
   dependencies:
     "@atlaskit/pragmatic-drag-and-drop": "npm:^1.5.2"
     "@custom/pragmatic-drag-and-drop": "npm:@atlaskit/pragmatic-drag-and-drop@^1.5.2"
+    aliased-pathe: "npm:pathe@^2.0.3"
     beachball: "npm:^2.52.0"
     custom-minimist: "npm:minimist@^1.2.8"
     is-even: "npm:^1.0.0"
     is-odd: "npm:^3.0.1"
     lib: "link:./shared"
+    linked-exports: "link:./linked-exports"
+    linked-same-name: "link:./linked-same-name"
     lodash.zip: "npm:^4.2.0"
+    outer: "workspace:*"
+    portal-inner: "portal:./portals/node_modules/portal-outer/inner"
+    portal-outer: "portal:./portals/node_modules/portal-outer"
     pragmatic-drag-and-drop: "npm:@atlaskit/pragmatic-drag-and-drop@^1.5.2"
     preact: "npm:^10.28.2"
   languageName: unknown
+  linkType: soft
+
+"portal-inner@portal:./portals/node_modules/portal-outer/inner::locator=pnp%40workspace%3A.":
+  version: 0.0.0-use.local
+  resolution: "portal-inner@portal:./portals/node_modules/portal-outer/inner::locator=pnp%40workspace%3A."
+  languageName: node
+  linkType: soft
+
+"portal-outer@portal:./portals/node_modules/portal-outer::locator=pnp%40workspace%3A.":
+  version: 0.0.0-use.local
+  resolution: "portal-outer@portal:./portals/node_modules/portal-outer::locator=pnp%40workspace%3A."
+  languageName: node
   linkType: soft
 
 "preact@npm:^10.28.2":

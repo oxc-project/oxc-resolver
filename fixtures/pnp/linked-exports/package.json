@@ -1,0 +1,30 @@
+{
+  "name": "differently-named",
+  "main": "./main.js",
+  "browser": {
+    "./lib/browser.js": "preact/dist/preact.js",
+    "linked-exports/missing": "./browser.js",
+    "linked-exports/unexported": "./browser.js"
+  },
+  "exports": {
+    "./valid": "./lib/valid.js",
+    "./missing": "./lib/missing.js",
+    "./invalid": "lib/valid.js",
+    "./directory": "./lib/directory.js",
+    "./browser": "./lib/browser.js",
+    "./skipped": [
+      "lib/valid.js?skipped#skipped",
+      null
+    ],
+    "./candidates": [
+      "lib/valid.js?skipped#skipped",
+      "./lib/valid.js"
+    ],
+    "./fragment": "./lib/valid.js",
+    "./fragment#input": "./lib/missing.js?failed",
+    "./shim": "./shim/index.js",
+    "./shim#input": "./shim-missing/index.js",
+    "./entry": "./entry/",
+    "./entry-file": "./main/"
+  }
+}

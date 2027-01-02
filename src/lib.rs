@@ -725,12 +725,13 @@ impl ResolverImpl {
         // There is an edge-case where a request with # can be a path or a fragment -> try both
         if ctx.fragment.is_some() && ctx.query.is_none() {
             let specifier = parsed.path();
+            let state = ctx.request_state();
             let fragment = ctx.fragment.take().unwrap();
             let path = format!("{specifier}{fragment}");
             if let Ok(path) = self.require_without_parse(cached_path, &path, &path, tsconfig, ctx) {
                 return Ok((parsed, Some(path)));
             }
-            ctx.fragment.replace(fragment);
+            ctx.restore_request_state(state);
         }
         Ok((parsed, None))
     }
@@ -1328,11 +1329,26 @@ impl ResolverImpl {
                 let cached_path = self.cache.value(&path);
                 let cached_path_string = cached_path.path().to_string_lossy();
 
-                let export_resolution =
-                    self.load_package_self(&cached_path, specifier, tsconfig, ctx)?;
-                // can be found in pnp cached folder
-                if export_resolution.is_some() {
-                    return Ok(export_resolution);
+                let (_, package_subpath) = Self::parse_package_specifier(specifier);
+
+                if let Some(path) = self.load_pnp_package_exports(
+                    pnp_manifest,
+                    &path,
+                    specifier,
+                    package_subpath,
+                    tsconfig,
+                    ctx,
+                )? {
+                    return Ok(Some(path));
+                }
+
+                if !self.options.alias_fields.is_empty()
+                    && let Some(package_json) =
+                        self.cache.find_package_json(&cached_path, &self.options, ctx)?
+                    && let Some(path) =
+                        self.load_browser_field(&cached_path, Some(specifier), &package_json, ctx)?
+                {
+                    return Ok(Some(path));
                 }
 
                 // symbol linked package doesn't have node_modules structure
@@ -1351,18 +1367,11 @@ impl ResolverImpl {
                         },
                     )
                 } else {
-                    let (first, rest) = specifier.split_once('/').unwrap_or((specifier, ""));
                     // the original `pkg_name` in cached path could be different with specifier
                     // due to alias like `"custom-minimist": "npm:minimist@^1.2.8"`
                     // in this case, `specifier` is `pkg_name`'s source of truth
-                    let pkg_name = if first.starts_with('@') {
-                        &format!("{first}/{}", rest.split_once('/').unwrap_or((rest, "")).0)
-                    } else {
-                        first
-                    };
-                    let inner_specifier = specifier.strip_prefix(pkg_name).unwrap();
                     String::from("./")
-                        + inner_specifier.strip_prefix("/").unwrap_or(inner_specifier)
+                        + package_subpath.strip_prefix("/").unwrap_or(package_subpath)
                 };
 
                 // it could be a directory with `package.json` that redirects to another file,
@@ -1376,9 +1385,18 @@ impl ResolverImpl {
                 }
 
                 // try as file or directory `path` in the pnp folder
+                // The request is parsed already. Parsing it again would take a `#` that is tried as
+                // part of the path for a fragment, and find a file before `exports` is asked for
+                // the request without the fragment.
                 let cached_path = self.cache.value(&path);
-                let Ok(inner_resolution) = self.require(&cached_path, &inner_request, None, ctx)
-                else {
+                ctx.test_for_infinite_recursion()?;
+                let Ok(inner_resolution) = self.require_without_parse(
+                    &cached_path,
+                    &inner_request,
+                    &inner_request,
+                    None,
+                    ctx,
+                ) else {
                     return Err(ResolveError::NotFound(specifier.to_string()));
                 };
 
@@ -1388,6 +1406,151 @@ impl ResolverImpl {
             Ok(pnp::Resolution::Skipped) => Ok(None),
             Err(err) => Err(ResolveError::YarnPnpError(err)),
         }
+    }
+
+    /// LOAD_PACKAGE_EXPORTS for the package directory PnP resolved to.
+    ///
+    /// An export that matches is final: its target being invalid or missing is an error, as it is
+    /// in Yarn. So is a subpath that is not exported, except when the requested package is an alias
+    /// or git dependency, installed under another name. It is `None` then, so that files outside
+    /// `exports` keep resolving.
+    #[cfg(feature = "yarn_pnp")]
+    fn load_pnp_package_exports(
+        &self,
+        manifest: &pnp::Manifest,
+        package_path: &Path,
+        specifier: &str,
+        subpath: &str,
+        tsconfig: Option<&TsConfig>,
+        ctx: &mut Ctx,
+    ) -> ResolveResult {
+        // `as_path` trims PnP's trailing slash so the `package.json` is found.
+        let package_url = self.cache.value(package_path.components().as_path());
+        let Some((package_url, subpath, is_other_package)) =
+            self.find_pnp_package(manifest, package_url, subpath)
+        else {
+            return Err(ResolveError::NotFound(specifier.to_string()));
+        };
+        // As for a request without a subpath, which `pkg/` and `pkg/x/..` are the same as.
+        if subpath.is_empty() {
+            ctx.with_fully_specified(false);
+        }
+        let Some(package_json) = self.cache.get_package_json(&package_url, &self.options, ctx)?
+        else {
+            return Ok(None);
+        };
+        let is_enforced = is_other_package
+            || package_json
+                .name()
+                .is_some_and(|name| Self::strip_package_name(specifier, name).is_some());
+        let dot_subpath = Self::dot_subpath(&subpath);
+        let state = ctx.request_state();
+        // Only matching can report that the subpath is not exported. The same error from loading
+        // the target is about another package, e.g. one the `browser` field redirects to.
+        let result = match self.package_exports_resolve_fields(
+            &package_url,
+            dot_subpath.as_ref(),
+            &package_json,
+            tsconfig,
+            ctx,
+        ) {
+            Ok(Some(path)) => {
+                // RESOLVE_ESM_MATCH, but `./entry/` is not the file `./entry.js`, as in Yarn.
+                let target = if ctx.is_directory_target { "./" } else { "" };
+                match self.load_as_file_or_directory(&path, target, tsconfig, ctx) {
+                    // The export is a file and a directory is looked for, which Yarn has no
+                    // notion of.
+                    Ok(None) if self.options.resolve_to_context && !is_enforced => Ok(None),
+                    Ok(None) => Err(ResolveError::NotFound(specifier.to_string())),
+                    result => result,
+                }
+            }
+            Err(ResolveError::PackagePathNotExported { .. }) if !is_enforced => Ok(None),
+            result => result,
+        };
+        // The file lookup, or `fallback` after an error, goes on with the request as it was.
+        if !matches!(result, Ok(Some(_))) {
+            ctx.restore_request_state(state);
+        }
+        result
+    }
+
+    /// The package that owns `package_url` joined with `subpath`, the subpath in it, and whether
+    /// it is another package than the one at `package_url`: when `..` leaves that one, or when one
+    /// is nested in it.
+    ///
+    /// Returns `None` for a path that is in no package.
+    #[cfg(feature = "yarn_pnp")]
+    fn find_pnp_package<'s>(
+        &self,
+        manifest: &pnp::Manifest,
+        package_url: CachedPath,
+        subpath: &'s str,
+    ) -> Option<(CachedPath, Cow<'s, str>, bool)> {
+        let package_path = package_url.path();
+        let inside = Self::normalize_pnp_subpath(package_path, subpath);
+        if inside.as_ref().is_some_and(|subpath| subpath.is_empty()) {
+            return inside.map(|subpath| (package_url, subpath, false));
+        }
+        let path = package_path.normalize_with(subpath.trim_start_matches('/'));
+        if let Some(owner) = self.find_pnp_owner(manifest, &path)
+            && owner != package_path
+            && (inside.is_none() || owner.starts_with(package_path))
+        {
+            let subpath = Self::pnp_subpath(owner, &path, subpath.ends_with('/'))?;
+            return Some((self.cache.value(owner), Cow::Owned(subpath), true));
+        }
+        inside.map(|subpath| (package_url, subpath, false))
+    }
+
+    /// The directory of the innermost package that `path` is in.
+    ///
+    /// Unlike [pnp::find_locator], this includes linked packages and ignored paths, as Yarn does
+    /// to find the `exports` that apply.
+    #[cfg(feature = "yarn_pnp")]
+    fn find_pnp_owner<'a>(&'a self, manifest: &'a pnp::Manifest, path: &Path) -> Option<&'a Path> {
+        let in_trie = manifest.location_trie.get_ancestor_value(&path).and_then(|locator| {
+            manifest.package_registry_data.get(&locator.name)?.get(&locator.reference)
+        });
+        in_trie
+            .map(|package| package.package_location.as_path())
+            .into_iter()
+            .chain(self.cache.get_yarn_pnp_linked_packages(manifest).iter().map(PathBuf::as_path))
+            .map(|location| location.components().as_path())
+            .filter(|location| path.starts_with(location))
+            .max_by_key(|location| location.components().count())
+    }
+
+    /// Yarn joins the subpath to the package directory before it reads `exports`, which resolves
+    /// empty, `.` and `..` segments.
+    ///
+    /// Returns `None` for a path outside the package.
+    #[cfg(feature = "yarn_pnp")]
+    fn normalize_pnp_subpath<'s>(package_path: &Path, subpath: &'s str) -> Option<Cow<'s, str>> {
+        if !subpath.split('/').skip(1).any(|segment| matches!(segment, "" | "." | "..")) {
+            return Some(Cow::Borrowed(subpath));
+        }
+        let inner = subpath.trim_start_matches('/');
+        if inner.is_empty() {
+            return Some(Cow::Borrowed(""));
+        }
+        let path = package_path.normalize_with(inner);
+        Self::pnp_subpath(package_path, &path, subpath.ends_with('/')).map(Cow::Owned)
+    }
+
+    /// The subpath of the normalized `path` in a package. A trailing slash is kept, except for
+    /// the package itself.
+    #[cfg(feature = "yarn_pnp")]
+    fn pnp_subpath(package_path: &Path, path: &Path, trailing_slash: bool) -> Option<String> {
+        let mut subpath = String::new();
+        for component in path.strip_prefix(package_path).ok()?.components() {
+            subpath.push('/');
+            subpath.push_str(component.as_os_str().to_str()?);
+        }
+        if trailing_slash && !subpath.is_empty() {
+            subpath.push('/');
+        }
+        Some(subpath)
     }
 
     fn get_module_directory(
@@ -1465,6 +1628,25 @@ impl ResolverImpl {
             // Note: The subpath is not prepended with a dot on purpose
             // because `package_exports_resolve` matches subpath without the leading dot.
             let package_url = self.cache.value(package_json.path.parent().unwrap());
+            #[cfg(feature = "yarn_pnp")]
+            if self.options.yarn_pnp
+                && let Ok(manifest) =
+                    self.cache.get_yarn_pnp_manifest(self.options.cwd.as_deref())
+                // Yarn leaves the paths of `pnpIgnorePatterns` to Node.
+                && pnp::find_locator(manifest, &cached_path.path().join("")).is_some()
+            {
+                if let Some(path) = self.load_pnp_package_exports(
+                    manifest,
+                    package_url.path(),
+                    specifier,
+                    subpath,
+                    tsconfig,
+                    ctx,
+                )? {
+                    return Ok(Some(path));
+                }
+                return self.load_browser_field(cached_path, Some(specifier), &package_json, ctx);
+            }
             let dot_subpath = Self::dot_subpath(subpath);
             if let Some(cached_path) = self.package_exports_resolve_fields(
                 &package_url,
@@ -2073,6 +2255,7 @@ impl ResolverImpl {
             }
             // 6. If patternMatch split on "/" or "\" contains any "", ".", "..", or "node_modules" segments, case insensitive and including percent encoded variants, throw an Invalid Module Specifier error.
             // 7. Return the URL resolution of resolvedTarget with every instance of "*" replaced with patternMatch.
+            ctx.is_directory_target = target.ends_with('/');
             return Ok(Some(package_url.normalize_with(target.as_ref(), &self.cache)));
         }
         // 2. Otherwise, if target is a non-null Object, then
@@ -2123,6 +2306,8 @@ impl ResolverImpl {
                 });
             }
             // 2. For each item targetValue in target, do
+            let query = ctx.query.clone();
+            let fragment = ctx.fragment.clone();
             for (i, target_value) in targets.iter().enumerate() {
                 // 1. Let resolved be the result of PACKAGE_TARGET_RESOLVE( packageURL, targetValue, patternMatch, isImports, conditions), continuing the loop on any Invalid Package Target error.
                 let resolved = self.package_target_resolve(
@@ -2135,6 +2320,12 @@ impl ResolverImpl {
                     tsconfig,
                     ctx,
                 );
+
+                // A target that is skipped must not leave its query and fragment behind.
+                if !matches!(resolved, Ok(Some(_))) {
+                    ctx.query.clone_from(&query);
+                    ctx.fragment.clone_from(&fragment);
+                }
 
                 // `NotFound` is exempt: it comes from re-resolving a bare `imports` target
                 // through the module system, which enhanced-resolve lets fall through to the
