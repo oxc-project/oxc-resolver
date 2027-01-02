@@ -266,6 +266,7 @@ impl ResolverImpl {
             // Like TypeScript, look for `tsconfig.json` and then for `jsconfig.json`. The
             // directory remembers the first one it has.
             let mut tsconfig = cv
+                .directory()
                 .tsconfig
                 .get_or_try_init(|| {
                     match self.load_tsconfig_in(&cv, "tsconfig.json", &mut ctx)? {
@@ -300,6 +301,7 @@ impl ResolverImpl {
                 has_jsconfig_beside = false;
                 let jsconfig_path = self.cache.value(&cv.path().join("jsconfig.json"));
                 tsconfig = jsconfig_path
+                    .directory()
                     .tsconfig
                     .get_or_try_init(|| self.load_tsconfig_at(&jsconfig_path, &mut ctx))
                     .cloned();
@@ -364,6 +366,7 @@ impl ResolverImpl {
         // Cache the loaded tsconfig in /
         self.cache
             .value(Path::new("/"))
+            .directory()
             .tsconfig
             .get_or_try_init(|| {
                 let mut ctx = TsconfigResolveContext::default();
