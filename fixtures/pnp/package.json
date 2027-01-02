@@ -7,6 +7,7 @@
   "dependencies": {
     "@atlaskit/pragmatic-drag-and-drop": "^1.5.2",
     "@custom/pragmatic-drag-and-drop": "npm:@atlaskit/pragmatic-drag-and-drop@^1.5.2",
+    "aliased-pathe": "npm:pathe@^2.0.3",
     "beachball": "^2.52.0",
     "custom-minimist": "npm:minimist@^1.2.8",
     "is-even": "^1.0.0",
