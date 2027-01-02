@@ -11,8 +11,9 @@ use once_cell::sync::OnceCell as OnceLock;
 
 use super::{cache_impl::Cache, cached_meta::CachedMeta, thread_local::SCRATCH_PATH};
 use crate::{
-    FileMetadata, FileSystem, PackageJson, TsConfig, context::ResolveContext as Ctx,
-    path::push_normalized_component,
+    FileMetadata, FileSystem, PackageJson, TsConfig,
+    context::ResolveContext as Ctx,
+    path::{extension, join_plain, push_normalized_component},
 };
 
 #[derive(Clone)]
@@ -161,12 +162,18 @@ impl CachedPath {
     }
 
     pub(crate) fn replace_extension(&self, ext: &str, cache: &Cache) -> Self {
+        // `.js` is usually one of the extensions to try for `.js`.
+        if let Some(previous_extension) = extension(&self.path)
+            && ext.as_bytes().split_first() == Some((&b'.', previous_extension.as_encoded_bytes()))
+        {
+            return self.clone();
+        }
         SCRATCH_PATH.with_borrow_mut(|path| {
             path.clear();
             let s = path.as_mut_os_string();
             let self_len = self.path.as_os_str().len();
             let self_bytes = self.path.as_os_str().as_encoded_bytes();
-            let slice_to_copy = self.path.extension().map_or(self_bytes, |previous_extension| {
+            let slice_to_copy = extension(&self.path).map_or(self_bytes, |previous_extension| {
                 &self_bytes[..self_len - previous_extension.len() - 1]
             });
             // SAFETY: `slice_to_copy` is either all of `self_bytes` or a prefix of it that ends
@@ -188,6 +195,12 @@ impl CachedPath {
     }
 
     fn normalize_with_impl(&self, subpath: &Path, cache: &Cache) -> Self {
+        let plain = SCRATCH_PATH.with_borrow_mut(|path| {
+            join_plain(path, &self.path, subpath).then(|| cache.value(path))
+        });
+        if let Some(cached_path) = plain {
+            return cached_path;
+        }
         let mut components = subpath.components();
         let Some(head) = components.next() else { return cache.value(subpath) };
         if matches!(head, Component::Prefix(..) | Component::RootDir) {

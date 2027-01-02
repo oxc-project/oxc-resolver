@@ -14,6 +14,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::path::extension;
+
 /// Whether two file names that differ by case are different files.
 ///
 /// TypeScript asks the file system it runs on. This goes by what the platform does by default.
@@ -119,7 +121,7 @@ impl FileMatcher {
     }
 
     fn file_kind(&self, path: &str) -> FileKind {
-        match Path::new(path).extension().and_then(|extension| extension.to_str()) {
+        match extension(Path::new(path)).and_then(|extension| extension.to_str()) {
             Some("ts" | "tsx" | "mts" | "cts") => FileKind::Compiled,
             Some("js" | "jsx" | "mjs" | "cjs") if self.allow_js => FileKind::Compiled,
             Some("js" | "jsx" | "mjs" | "cjs") | None => FileKind::NotCompiled,

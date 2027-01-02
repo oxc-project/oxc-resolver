@@ -21,7 +21,7 @@ use crate::{
     FileMetadata, FileSystem, PackageJson, ResolveError, ResolveOptions, TsConfig,
     context::ResolveContext as Ctx,
     package_map::PackageMapCache,
-    path::PathUtil,
+    path::{self, PathUtil},
     tsconfig::{BuiltPathsCache, TsconfigCacheable},
 };
 
@@ -79,8 +79,8 @@ impl Cache {
                 return cached.clone();
             }
         }
-        let parent = path.parent().map(|p| self.value(p));
-        let is_node_modules = path.file_name().is_some_and(|name| name == "node_modules");
+        let parent = path::parent(path).map(|p| self.value(p));
+        let is_node_modules = path::file_name(path).is_some_and(|name| name == "node_modules");
         let inside_node_modules =
             is_node_modules || parent.as_ref().is_some_and(|parent| parent.inside_node_modules);
         let parent_weak = parent.as_ref().map(|p| Arc::downgrade(&p.0));
@@ -465,7 +465,7 @@ impl Cache {
                 let parent_len = parent.path().as_os_str().len();
                 let normalized = if cfg!(not(target_family = "wasm"))
                     && Arc::ptr_eq(&parent_canonical.0, &parent.0)
-                    && path.path().file_name().is_some_and(|name| {
+                    && path::file_name(path.path()).is_some_and(|name| {
                         parent_len + 1 + name.len() == path_bytes.len()
                             && path_bytes[parent_len] == std::path::MAIN_SEPARATOR as u8
                             && path_bytes[parent_len - 1] != std::path::MAIN_SEPARATOR as u8
@@ -474,7 +474,7 @@ impl Cache {
                 } else {
                     // The tail of `path` below `parent` is its file name whenever it has one,
                     // which saves `strip_prefix` walking the components of both paths.
-                    let tail = path.path().file_name().map_or_else(
+                    let tail = path::file_name(path.path()).map_or_else(
                         || path.path().strip_prefix(parent.path()).unwrap(),
                         Path::new,
                     );
