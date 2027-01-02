@@ -121,3 +121,27 @@ fn tsconfig_discovery_with_inherited_include_from_subdirectory() {
     let resolved_path = resolver.resolve_file(&importer, "@/b").map(|r| r.full_path());
     assert_eq!(resolved_path, Ok(f.join("src/b.ts")));
 }
+
+/// The owner of a file that several tsconfigs list.
+#[test]
+fn tsconfig_discovery_with_several_candidates() {
+    let f = super::fixture_root();
+    #[rustfmt::skip]
+    let cases = [
+        // A reference comes before what the references listed before it reference.
+        ("tsconfig/cases/references-nearest-first", "src/index.ts", "tsconfig.b.json"),
+        ("tsconfig/cases/references-nearest-first", "deep/index.ts", "tsconfig.deep.json"),
+        // Two tsconfigs that reference each other share the file. The one in the directory of the
+        // file stays its owner when a tsconfig further up references the other one.
+        ("unit/shared-references", "inner/index.ts", "inner/tsconfig.json"),
+    ];
+    for (directory, file, owner) in cases {
+        let resolver = Resolver::new(ResolveOptions {
+            tsconfig: Some(TsconfigDiscovery::Auto),
+            ..ResolveOptions::default()
+        });
+        let directory = f.join(directory);
+        let tsconfig = resolver.find_tsconfig(directory.join(file)).unwrap().unwrap();
+        assert_eq!(tsconfig.path(), directory.join(owner), "{file}");
+    }
+}
