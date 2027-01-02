@@ -53,6 +53,7 @@ test('linked package with exports and another name', () => {
     'linked-same-name/x/../unexported',
     'linked-same-name/../linked-exports/missing',
     'linked-same-name/../linked-exports/main.js',
+    'lib/../linked-exports/main.js',
     'lib/../linked-same-name/unexported',
     'outer/inner/unexported',
   ]) {

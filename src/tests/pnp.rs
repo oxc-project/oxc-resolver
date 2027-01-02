@@ -3,6 +3,8 @@
 //! enhanced_resolve's test <https://github.com/webpack/enhanced-resolve/blob/main/test/pnp.test.js>
 //! cannot be ported over because it uses mocks on `pnpApi` provided by the runtime.
 
+use std::fs;
+
 use crate::{AliasValue, ResolveError, ResolveError::NotFound, ResolveOptions, Resolver};
 
 #[test]
@@ -351,10 +353,15 @@ fn exports_match_the_normalized_subpath() {
         resolve("linked-same-name/../linked-exports/missing"),
         Err(NotFound("linked-same-name/../linked-exports/missing".to_string()))
     );
-    assert!(matches!(
-        resolve("linked-same-name/../linked-exports/main.js"),
-        Err(ResolveError::PackagePathNotExported { .. })
-    ));
+    // Files outside `exports` only resolve when the alias itself is requested
+    assert_eq!(resolve("linked-exports/main.js"), Ok(package.join("main.js")));
+    for specifier in ["linked-same-name/../linked-exports/main.js", "lib/../linked-exports/main.js"]
+    {
+        assert!(
+            matches!(resolve(specifier), Err(ResolveError::PackagePathNotExported { .. })),
+            "{specifier}"
+        );
+    }
     assert_eq!(resolve("linked-same-name/../shared/lib.js"), Ok(fixture.join("shared/lib.js")));
 
     // `exports` of a package that is not the requested one are enforced too
@@ -404,6 +411,34 @@ fn exports_match_the_normalized_subpath() {
         resolve_self("linked-same-name/../linked-exports/valid"),
         Ok(package.join("lib/valid.js"))
     );
+}
+
+#[test]
+fn nested_workspace_of_a_project_in_node_modules() {
+    let fixture = super::fixture_root().join("pnp");
+    let root = std::env::temp_dir().join(format!("oxc-resolver-pnp-{}", std::process::id()));
+    let project = root.join("node_modules/project");
+    fs::create_dir_all(project.join("outer/inner")).unwrap();
+    // The locations in the manifest are relative to it
+    for file in [
+        ".pnp.cjs",
+        "outer/package.json",
+        "outer/from-outer.js",
+        "outer/inner/package.json",
+        "outer/inner/from-inner.js",
+    ] {
+        fs::copy(fixture.join(file), project.join(file)).unwrap();
+    }
+
+    let resolver = Resolver::new(ResolveOptions {
+        cwd: Some(project.clone()),
+        yarn_pnp: true,
+        ..ResolveOptions::default()
+    });
+    let resolution = resolver.resolve(&project, "outer/inner/feature").map(|r| r.full_path());
+    fs::remove_dir_all(&root).unwrap();
+    let path = resolution.unwrap();
+    assert!(path.ends_with("outer/inner/from-inner.js"), "{}", path.display());
 }
 
 #[test]

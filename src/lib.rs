@@ -1410,9 +1410,9 @@ impl ResolverImpl {
     /// LOAD_PACKAGE_EXPORTS for the package directory PnP resolved to.
     ///
     /// An export that matches is final: its target being invalid or missing is an error, as it is
-    /// in Yarn. A subpath that is not exported is an error only for a package installed under its
-    /// own `name`. For an alias or git dependency it is `None`, so that files outside `exports`
-    /// keep resolving.
+    /// in Yarn. So is a subpath that is not exported, except when the requested package is an alias
+    /// or git dependency, installed under another name. It is `None` then, so that files outside
+    /// `exports` keep resolving.
     #[cfg(feature = "yarn_pnp")]
     fn load_pnp_package_exports(
         &self,
@@ -1431,7 +1431,7 @@ impl ResolverImpl {
             .as_ref()
             .and_then(|package_json| package_json.name())
             .is_some_and(|name| Self::strip_package_name(specifier, name).is_some());
-        let Some((package_url, subpath, owner_name)) =
+        let Some((package_url, subpath, is_other_package)) =
             self.find_pnp_package(manifest, package_url, subpath)
         else {
             return Ok(None);
@@ -1440,10 +1440,7 @@ impl ResolverImpl {
         else {
             return Ok(None);
         };
-        // Another package than the requested one enforces its `exports` like it does when it is
-        // requested itself. The top-level package has no name in the manifest.
-        let is_same_name = is_same_name
-            || owner_name.is_some_and(|name| name.is_empty() || package_json.name() == Some(name));
+        let is_enforced = is_same_name || is_other_package;
         let dot_subpath = Self::dot_subpath(&subpath);
         let state = ctx.request_state();
         // Only matching can report that the subpath is not exported. The same error from loading
@@ -1458,13 +1455,13 @@ impl ResolverImpl {
             Ok(Some(path)) => match self.resolve_esm_match(specifier, &path, tsconfig, ctx) {
                 // The export is a file and a directory is looked for, which Yarn has no notion of.
                 Err(ResolveError::NotFound(_))
-                    if self.options.resolve_to_context && !is_same_name =>
+                    if self.options.resolve_to_context && !is_enforced =>
                 {
                     Ok(None)
                 }
                 result => result,
             },
-            Err(ResolveError::PackagePathNotExported { .. }) if !is_same_name => Ok(None),
+            Err(ResolveError::PackagePathNotExported { .. }) if !is_enforced => Ok(None),
             result => result,
         };
         // The file lookup, or `fallback` after an error, goes on with the request as it was.
@@ -1474,58 +1471,59 @@ impl ResolverImpl {
         result
     }
 
-    /// The package that owns `package_url` joined with `subpath`, and the subpath in it.
-    ///
-    /// That is another package when `..` leaves the one at `package_url`, or when one is nested
-    /// in it. Its name in the manifest is returned then.
+    /// The package that owns `package_url` joined with `subpath`, the subpath in it, and whether
+    /// it is another package than the one at `package_url`: when `..` leaves that one, or when one
+    /// is nested in it.
     #[cfg(feature = "yarn_pnp")]
-    fn find_pnp_package<'s, 'm>(
+    fn find_pnp_package<'s>(
         &self,
-        manifest: &'m pnp::Manifest,
+        manifest: &pnp::Manifest,
         package_url: CachedPath,
         subpath: &'s str,
-    ) -> Option<(CachedPath, Cow<'s, str>, Option<&'m str>)> {
+    ) -> Option<(CachedPath, Cow<'s, str>, bool)> {
         let package_path = package_url.path();
         let inside = Self::normalize_pnp_subpath(package_path, subpath);
-        // Only workspaces and linked packages can have another package nested in them.
+        // Only workspaces and linked packages can have another package nested in them. The others
+        // are in a `node_modules` of the cache. The project itself can be in `node_modules` too.
+        let path_in_project =
+            package_path.strip_prefix(&manifest.manifest_dir).unwrap_or(package_path);
         if let Some(subpath) = &inside
-            && (subpath.is_empty() || package_url.inside_node_modules())
+            && (subpath.is_empty()
+                || path_in_project.components().any(|c| c.as_os_str() == "node_modules"))
         {
-            return inside.map(|subpath| (package_url, subpath, None));
+            return inside.map(|subpath| (package_url, subpath, false));
         }
         let path = package_path.normalize_with(subpath.trim_start_matches('/'));
-        if let Some((name, owner)) = Self::find_pnp_owner(manifest, &path)
+        if let Some(owner) = Self::find_pnp_owner(manifest, &path)
             && owner != package_path
             && (inside.is_none() || owner.starts_with(package_path))
         {
             let subpath = Self::pnp_subpath(owner, &path, subpath.ends_with('/'))?;
-            return Some((self.cache.value(owner), Cow::Owned(subpath), Some(name)));
+            return Some((self.cache.value(owner), Cow::Owned(subpath), true));
         }
-        inside.map(|subpath| (package_url, subpath, None))
+        inside.map(|subpath| (package_url, subpath, false))
     }
 
-    /// The name and directory of the innermost package that `path` is in.
+    /// The directory of the innermost package that `path` is in.
     ///
     /// Unlike [pnp::find_locator], this includes linked packages and ignored paths, as Yarn does
     /// to find the `exports` that apply.
     #[cfg(feature = "yarn_pnp")]
-    fn find_pnp_owner<'m>(manifest: &'m pnp::Manifest, path: &Path) -> Option<(&'m str, &'m Path)> {
+    fn find_pnp_owner<'m>(manifest: &'m pnp::Manifest, path: &Path) -> Option<&'m Path> {
         let in_trie = manifest.location_trie.get_ancestor_value(&path).and_then(|locator| {
-            let references = manifest.package_registry_data.get(&locator.name)?;
-            Some((&locator.name, references.get(&locator.reference)?))
+            manifest.package_registry_data.get(&locator.name)?.get(&locator.reference)
         });
-        let linked = manifest.package_registry_data.iter().flat_map(|(name, references)| {
-            references
-                .values()
-                .filter(|package| package.discard_from_lookup)
-                .map(move |package| (name, package))
-        });
+        let linked = manifest
+            .package_registry_data
+            .values()
+            .flat_map(|references| references.values())
+            .filter(|package| package.discard_from_lookup);
         in_trie
             .into_iter()
             .chain(linked)
-            .map(|(name, package)| (name.as_str(), package.package_location.components().as_path()))
-            .filter(|(_, location)| path.starts_with(location))
-            .max_by_key(|(_, location)| location.components().count())
+            .map(|package| package.package_location.components().as_path())
+            .filter(|location| path.starts_with(location))
+            .max_by_key(|location| location.components().count())
     }
 
     /// Yarn joins the subpath to the package directory before it reads `exports`, which resolves
@@ -1645,7 +1643,7 @@ impl ResolverImpl {
                 && pnp::find_locator(manifest, &cached_path.path().join("")).is_some()
             {
                 normalized = self.find_pnp_package(manifest, package_url.clone(), subpath);
-                let Some((_, subpath, None)) = &normalized else {
+                let Some((_, subpath, false)) = &normalized else {
                     // In another package, whose `exports` are left to `load_pnp`.
                     return Ok(None);
                 };
