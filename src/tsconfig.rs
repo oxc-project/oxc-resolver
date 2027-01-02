@@ -37,13 +37,17 @@ const TEMPLATE_VARIABLE: &str = "${configDir}";
 ///
 /// [TsConfig::parse] leaves such paths as they are; [TsConfig::build] substitutes them.
 fn is_template_path(path: &Path) -> bool {
-    path.to_string_lossy().starts_with(TEMPLATE_VARIABLE)
+    path.as_os_str().as_encoded_bytes().starts_with(TEMPLATE_VARIABLE.as_bytes())
 }
 
 /// Replaces a leading `${configDir}` in `path` with `config_dir`.
 ///
 /// Returns `None` when `path` does not start with the template variable.
 fn substitute_template(path: &Path, config_dir: &Path) -> Option<PathBuf> {
+    // Few paths do, so the others are not converted to a string.
+    if !is_template_path(path) {
+        return None;
+    }
     path.to_string_lossy()
         .strip_prefix(TEMPLATE_VARIABLE)
         .map(|stripped| config_dir.join(stripped.trim_start_matches('/')))
@@ -384,6 +388,11 @@ impl TsConfig {
         }
         let canonical_directory = canonical_path.parent().unwrap();
         tsconfig.compiler_options.paths_dir = canonical_directory.to_path_buf();
+        tsconfig.compiler_options.paths_have_template = tsconfig
+            .compiler_options
+            .paths
+            .as_ref()
+            .is_some_and(|paths| paths.values().flatten().any(|path| is_template_path(path)));
         tsconfig.compiler_options.paths_base =
             tsconfig.compiler_options.base_url.as_ref().map_or_else(
                 || canonical_directory.to_path_buf(),
@@ -634,6 +643,7 @@ impl TsConfig {
         }
         if inherit!(paths) {
             compiler_options.paths_dir.clone_from(&base.paths_dir);
+            compiler_options.paths_have_template = base.paths_have_template;
         }
 
         inherit!(experimental_decorators);
@@ -732,11 +742,10 @@ impl TsConfig {
         // Build `tsconfig.compilerOptions.paths`, or reuse the build of another tsconfig that
         // inherits the same `paths`.
         if let Some(declared) = self.compiler_options.paths.take() {
-            let has_template = declared.values().flatten().any(|path| is_template_path(path));
             let (paths, compiled_paths) = built_paths.get_or_build(BuiltPathsKey {
                 declared,
                 paths_base: self.compiler_options.paths_base.clone(),
-                config_dir: has_template.then_some(config_dir),
+                config_dir: self.compiler_options.paths_have_template.then_some(config_dir),
             });
             self.compiler_options.paths = Some(paths);
             self.compiler_options.compiled_paths = Some(compiled_paths);
@@ -880,6 +889,13 @@ pub struct CompilerOptions {
     /// Shared between the tsconfigs that inherit the same `paths` through `extends`.
     #[serde(default, deserialize_with = "deserialize_paths")]
     pub paths: Option<Arc<CompilerOptionsPathsMap>>,
+
+    /// Whether any target in `paths` uses `${configDir}`.
+    ///
+    /// Inherited together with `paths`, so that a large map is searched once and not again for
+    /// every tsconfig that extends the one declaring it.
+    #[serde(skip)]
+    paths_have_template: bool,
 
     /// Pre-compiled wildcard path aliases for faster runtime matching.
     #[serde(skip)]
@@ -1220,6 +1236,9 @@ struct PrefixHead {
 #[derive(Clone, Debug)]
 struct PrefixLengthGroup {
     prefix_len: usize,
+    /// Whether all the prefixes end with `/`, as `@scope/package/` does. The group is then only
+    /// searched for a specifier that has a `/` there.
+    ends_with_slash: bool,
     patterns: Range<usize>,
 }
 
@@ -1263,7 +1282,13 @@ impl CompiledTsconfigPaths {
                     .scan(0, |start, group| {
                         let patterns = *start..*start + group.len();
                         *start = patterns.end;
-                        Some(PrefixLengthGroup { prefix_len: group[0].prefix.len(), patterns })
+                        Some(PrefixLengthGroup {
+                            prefix_len: group[0].prefix.len(),
+                            ends_with_slash: group
+                                .iter()
+                                .all(|pattern| pattern.prefix.ends_with('/')),
+                            patterns,
+                        })
                     })
                     .collect(),
             )
@@ -1297,6 +1322,11 @@ impl CompiledTsconfigPaths {
                 // specifier.
                 let fitting = groups.partition_point(|group| group.prefix_len > specifier.len());
                 groups[fitting..].iter().find_map(|group| {
+                    if group.ends_with_slash
+                        && specifier.as_bytes().get(group.prefix_len.wrapping_sub(1)) != Some(&b'/')
+                    {
+                        return None;
+                    }
                     let (prefix, rest) = specifier.split_at_checked(group.prefix_len)?;
                     let patterns = &self.wildcard_patterns[group.patterns.clone()];
                     // Distinct prefixes of equal length cannot both match, so the only
@@ -1388,6 +1418,50 @@ impl CompiledTsconfigPathTarget {
                 resolved.push_str(suffix.as_str());
                 PathBuf::from(resolved)
             }
+        }
+    }
+}
+
+/// Whichever way the patterns of `paths` are looked up, the same one is found.
+#[test]
+fn paths_lookup() {
+    let mut paths_map = CompilerOptionsPathsMap::default();
+    let mut add = |key: String| {
+        let target = PathBuf::from(format!("/{}/*", paths_map.len()));
+        paths_map.insert(key, vec![target]);
+    };
+    for index in 10..60 {
+        // Prefixes of one length that all end with `/`, and of one where some do not.
+        add(format!("@scope/{index}/*"));
+        add(format!("@scope/{index}/deep/*"));
+        add(format!("lib{index}{}*", if index % 2 == 0 { '/' } else { '-' }));
+        add(format!("lib{index}/*.js"));
+    }
+    add("*".to_string());
+    let index = CompiledTsconfigPaths::new(&paths_map);
+    assert!(matches!(index.lookup, PatternLookup::Index(_)));
+    let heads = index.wildcard_patterns.iter().map(|pattern| PrefixHead::new(&pattern.prefix));
+    let scan = CompiledTsconfigPaths {
+        wildcard_patterns: index.wildcard_patterns.clone(),
+        lookup: PatternLookup::Scan(heads.collect()),
+    };
+    for number in 9..61 {
+        for specifier in [
+            format!("@scope/{number}"),
+            format!("@scope/{number}/"),
+            format!("@scope/{number}/a"),
+            format!("@scope/{number}/deep/a/b"),
+            format!("@scope/{number}-a/b"),
+            format!("lib{number}"),
+            format!("lib{number}/a"),
+            format!("lib{number}/a.js"),
+            format!("lib{number}-a"),
+            format!("é{number}/"),
+            String::new(),
+        ] {
+            let found = index.resolve(&specifier);
+            assert!(found.is_some());
+            assert_eq!(found, scan.resolve(&specifier), "{specifier}");
         }
     }
 }
