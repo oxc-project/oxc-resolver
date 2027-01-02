@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -173,12 +174,25 @@ impl ResolverImpl {
         &self,
         path: P,
     ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
-        let path = path.as_ref().to_string_lossy();
+        self.find_tsconfig_of_importer(path.as_ref()).map(|(_, tsconfig)| tsconfig)
+    }
+
+    /// [Self::find_tsconfig], and the cache entry of `path` when that was needed to find it.
+    pub(crate) fn find_tsconfig_of_importer(
+        &self,
+        path: &Path,
+    ) -> Result<(Option<CachedPath>, Option<Arc<TsConfig>>), ResolveError> {
+        // `to_str` checks a valid path much faster than `to_string_lossy` does.
+        let path = path.to_str().map_or_else(|| path.to_string_lossy(), Cow::Borrowed);
         let specifier =
             Specifier::parse_file_path(path.as_ref()).map_err(ResolveError::Specifier)?;
+        if self.options.tsconfig.is_none() {
+            return Ok((None, None));
+        }
         let path = Path::new(specifier.path());
         let cached_path = self.cache.value(path);
-        self.find_tsconfig_tracing(&cached_path)
+        let tsconfig = self.find_tsconfig_tracing(&cached_path)?;
+        Ok((Some(cached_path), tsconfig))
     }
 
     fn find_tsconfig_tracing(

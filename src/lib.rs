@@ -259,7 +259,7 @@ impl ResolverImpl {
         let mut ctx = Ctx::default();
         let path = directory.as_ref();
         let tsconfig = self.manual_tsconfig()?;
-        self.resolve_tracing(path, specifier, tsconfig.as_deref(), &mut ctx)
+        self.resolve_tracing(path, None, specifier, tsconfig.as_deref(), &mut ctx)
     }
 
     /// Resolve `specifier` for an absolute path to a file.
@@ -279,16 +279,16 @@ impl ResolverImpl {
     }
 
     fn resolve_file_impl(&self, path: &Path, specifier: &str) -> Result<Resolution, ResolveError> {
-        let mut ctx = Ctx {
-            resolve_file: true,
-            package_map_parent: Some(path.to_path_buf()),
-            ..Ctx::default()
-        };
-        let Some(dir) = path.parent() else {
+        let mut ctx = Ctx { resolve_file: true, package_map_parent: Some(path), ..Ctx::default() };
+        let Some(dir) = path::parent(path) else {
             return Err(Self::invalid_resolve_file_path_error(path));
         };
-        let tsconfig = self.find_tsconfig(path)?;
-        self.resolve_tracing(dir, specifier, tsconfig.as_deref(), &mut ctx)
+        let (importer, tsconfig) = self.find_tsconfig_of_importer(path)?;
+        // The directory is the parent of the importer, which the cache knows.
+        let cached_dir = importer
+            .and_then(|importer| importer.parent(&self.cache))
+            .filter(|cached_dir| cached_dir.path().as_os_str() == dir.as_os_str());
+        self.resolve_tracing(dir, cached_dir, specifier, tsconfig.as_deref(), &mut ctx)
     }
 
     #[cold]
@@ -317,7 +317,7 @@ impl ResolverImpl {
     ) -> Result<Resolution, ResolveError> {
         let mut ctx = Ctx::default();
         ctx.init_file_dependencies();
-        let result = self.resolve_tracing(directory.as_ref(), specifier, tsconfig, &mut ctx);
+        let result = self.resolve_tracing(directory.as_ref(), None, specifier, tsconfig, &mut ctx);
         if let Some(deps) = &mut ctx.file_dependencies {
             resolve_context.file_dependencies.extend(deps.drain(..));
         }
@@ -328,16 +328,20 @@ impl ResolverImpl {
     }
 
     /// Wrap `resolve_impl` with `tracing` information
+    ///
+    /// `cached_directory` is the cache entry of `directory`, if the caller has it.
     fn resolve_tracing(
         &self,
         directory: &Path,
+        cached_directory: Option<CachedPath>,
         specifier: &str,
         tsconfig: Option<&TsConfig>,
         ctx: &mut Ctx,
     ) -> Result<Resolution, ResolveError> {
         let span = tracing::debug_span!("resolve", path = ?directory, specifier = specifier);
         let _enter = span.enter();
-        let r = self.resolve_impl(directory, specifier, tsconfig, ctx);
+        let cached_directory = cached_directory.unwrap_or_else(|| self.cache.value(directory));
+        let r = self.resolve_impl(&cached_directory, specifier, tsconfig, ctx);
         match &r {
             Ok(r) => {
                 tracing::debug!(options = ?self.options, path = ?directory, specifier = specifier, ret = ?r.path);
@@ -351,7 +355,7 @@ impl ResolverImpl {
 
     fn resolve_impl(
         &self,
-        path: &Path,
+        directory: &CachedPath,
         specifier: &str,
         tsconfig: Option<&TsConfig>,
         ctx: &mut Ctx,
@@ -359,8 +363,7 @@ impl ResolverImpl {
         ctx.with_fully_specified(self.options.fully_specified);
         ctx.tsconfig_module_options = tsconfig.and_then(TsConfig::module_options).cloned();
 
-        let cached_path = self.cache.value(path);
-        let cached_path = self.require(&cached_path, specifier, tsconfig, ctx)?;
+        let cached_path = self.require(directory, specifier, tsconfig, ctx)?;
         let path = self.load_realpath(&cached_path)?;
 
         let package_json = self.find_package_json_for_a_package(&cached_path, ctx)?;
