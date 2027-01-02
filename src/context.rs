@@ -25,6 +25,10 @@ pub struct ResolveContext<'a> {
     /// The current resolving alias for bailing recursion alias.
     pub resolving_alias: Option<String>,
 
+    /// How many files were looked for, to remember which of them was there. `None` when that is
+    /// not to be remembered: the "browser" field or `alias` had something else for one of them.
+    pub candidates: Option<u8>,
+
     /// For avoiding infinite recursion, which will cause stack overflow.
     pub depth: u8,
 

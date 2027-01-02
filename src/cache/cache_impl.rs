@@ -4,8 +4,12 @@ use std::{
     collections::HashSet as StdHashSet,
     hash::{BuildHasherDefault, Hash, Hasher},
     io,
+    num::NonZeroU8,
     path::{Path, PathBuf},
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
 use dashmap::{DashMap, mapref::entry::Entry};
@@ -14,6 +18,7 @@ use once_cell::sync::OnceCell;
 use rustc_hash::FxHasher;
 
 use super::{
+    cached_choice::ResolverId,
     cached_path::{CachedPath, CachedPathImpl},
     hasher::IdentityHasher,
     thread_local::SCRATCH_PATH,
@@ -39,6 +44,8 @@ pub struct Cache {
     #[cfg(feature = "yarn_pnp")]
     pub(crate) yarn_pnp_manifest: OnceCell<pnp::Manifest>,
     pub(crate) package_map: Box<PackageMapCache>,
+    /// How many resolvers were given a [ResolverId].
+    resolver_ids: AtomicU8,
 }
 
 impl Cache {
@@ -423,7 +430,15 @@ impl Cache {
             #[cfg(feature = "yarn_pnp")]
             yarn_pnp_manifest: OnceCell::new(),
             package_map: Box::default(),
+            resolver_ids: AtomicU8::new(0),
         }
+    }
+
+    /// An id for a resolver that uses this cache. `None` when there are no more of them.
+    pub(crate) fn resolver_id(&self) -> Option<ResolverId> {
+        let next = |id: u8| id.checked_add(1);
+        let last = self.resolver_ids.try_update(Ordering::Relaxed, Ordering::Relaxed, next).ok()?;
+        next(last).and_then(NonZeroU8::new).map(ResolverId)
     }
 
     /// Returns the canonical path, resolving all symbolic links.

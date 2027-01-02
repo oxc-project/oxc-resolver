@@ -709,7 +709,8 @@ impl ResolverImpl {
         let fallback = crate::alias::compile_alias(&options.fallback);
         // Extends-resolution never toggles `yarn_pnp`, so reuse the same cache (and thus the
         // same underlying filesystem) rather than rebuilding it.
-        Self { options, cache: Arc::clone(&self.cache), alias, fallback }
+        // It is made for one target, so there is nothing for it to remember.
+        Self { options, cache: Arc::clone(&self.cache), alias, fallback, id: None }
     }
 
     /// Resolves an `extends` target that is looked up in a package, with `resolve`.
