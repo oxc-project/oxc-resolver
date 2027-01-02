@@ -332,6 +332,14 @@ pub struct TsConfig {
     /// [TsConfig::extend_tsconfig].
     #[serde(skip)]
     cleared: CompilerOptionsNulls,
+
+    /// Maximum `extends` / `references` nesting depth below this tsconfig when it was loaded.
+    #[serde(skip)]
+    traversal_depth: usize,
+
+    /// Total graph-traversal work units required to load this tsconfig and its subgraph.
+    #[serde(skip)]
+    traversal_work: usize,
 }
 
 impl TsConfig {
@@ -504,6 +512,19 @@ impl TsConfig {
     /// `customConditions` and `moduleSuffixes`, when this tsconfig has either.
     pub(crate) fn module_options(&self) -> Option<&Arc<TsconfigModuleOptions>> {
         self.module_options.as_ref()
+    }
+
+    pub(crate) fn traversal_depth(&self) -> usize {
+        self.traversal_depth
+    }
+
+    pub(crate) fn traversal_work(&self) -> usize {
+        self.traversal_work.max(1)
+    }
+
+    pub(crate) fn set_traversal_stats(&mut self, depth: usize, work: usize) {
+        self.traversal_depth = depth;
+        self.traversal_work = work;
     }
 
     /// Sets the tsconfigs this tsconfig references: those that were loaded, and the files of
@@ -1018,8 +1039,6 @@ enum Ownership {
 pub struct OwnerSearch<'a> {
     /// The file to find the owner of, with `/` separators.
     path: Cow<'a, str>,
-    /// Loads the tsconfig at a path, with its references.
-    load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
     /// Whether the tsconfigs searched next are also asked if they would list the file.
     relaxed: bool,
     /// The tsconfig files that do not own the file directly.
@@ -1032,15 +1051,13 @@ pub struct OwnerSearch<'a> {
     relaxed_fallback: Option<Arc<TsConfig>>,
 }
 
+/// Callback used by [`OwnerSearch`] to load a tsconfig referenced through a cycle.
+type OwnerSearchLoad<'a> = &'a mut dyn FnMut(&Path) -> Result<Option<Arc<TsConfig>>, ResolveError>;
+
 impl<'a> OwnerSearch<'a> {
-    pub fn new(
-        path: &'a Path,
-        relaxed: bool,
-        load: &'a dyn Fn(&Path) -> Option<Arc<TsConfig>>,
-    ) -> Self {
+    pub fn new(path: &'a Path, relaxed: bool) -> Self {
         Self {
             path: to_forward_slashes(path.to_string_lossy()),
-            load,
             relaxed,
             searched: FxHashSet::default(),
             fallback: None,
@@ -1050,7 +1067,11 @@ impl<'a> OwnerSearch<'a> {
     }
 
     /// Searches `tsconfig` and what it references for the tsconfig that owns the file directly.
-    pub fn search(&mut self, tsconfig: &Arc<TsConfig>) -> Option<Arc<TsConfig>> {
+    pub fn search(
+        &mut self,
+        tsconfig: &Arc<TsConfig>,
+        load: OwnerSearchLoad<'_>,
+    ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
         let mut fallback = None;
         let mut queue: Vec<&Arc<TsConfig>> = Vec::new();
         let mut next = 0;
@@ -1058,13 +1079,13 @@ impl<'a> OwnerSearch<'a> {
         loop {
             if !self.searched.contains(current.path()) {
                 match current.file_match(&self.path, self.relaxed) {
-                    FileMatch::Exact => match self.ownership(current, FileMatch::Exact) {
-                        Ownership::Direct => return Some(Arc::clone(current)),
+                    FileMatch::Exact => match self.ownership(current, FileMatch::Exact, load)? {
+                        Ownership::Direct => return Ok(Some(Arc::clone(current))),
                         Ownership::Shared if fallback.is_none() => fallback = Some(current),
                         Ownership::Shared => {}
                     },
                     FileMatch::Relaxed if self.relaxed_owner.is_none() => {
-                        match self.ownership(current, FileMatch::Relaxed) {
+                        match self.ownership(current, FileMatch::Relaxed, load)? {
                             Ownership::Direct => self.relaxed_owner = Some(Arc::clone(current)),
                             Ownership::Shared if self.relaxed_fallback.is_none() => {
                                 self.relaxed_fallback = Some(Arc::clone(current));
@@ -1087,7 +1108,7 @@ impl<'a> OwnerSearch<'a> {
             self.fallback = Some(Arc::clone(fallback));
         }
         self.relaxed = false;
-        None
+        Ok(None)
     }
 
     /// The tsconfig to use when no tsconfig owns the file directly: one that shares it with a
@@ -1098,16 +1119,21 @@ impl<'a> OwnerSearch<'a> {
 
     /// Whether `tsconfig`, which matches the file as `file_match`, is the only tsconfig to do
     /// so among those it can reach through `references`.
-    fn ownership(&self, tsconfig: &Arc<TsConfig>, file_match: FileMatch) -> Ownership {
+    fn ownership(
+        &self,
+        tsconfig: &Arc<TsConfig>,
+        file_match: FileMatch,
+        load: OwnerSearchLoad<'_>,
+    ) -> Result<Ownership, ResolveError> {
         let relaxed = file_match == FileMatch::Relaxed;
         let matches_file =
             |tsconfig: &TsConfig| tsconfig.file_match(&self.path, relaxed) >= file_match;
         let shared = if tsconfig.in_reference_cycle {
-            self.any_referenced_tsconfig_in_cycle(tsconfig, matches_file)
+            Self::any_referenced_tsconfig_in_cycle(tsconfig, matches_file, load)?
         } else {
             tsconfig.any_referenced_tsconfig(matches_file)
         };
-        if shared { Ownership::Shared } else { Ownership::Direct }
+        Ok(if shared { Ownership::Shared } else { Ownership::Direct })
     }
 
     /// [TsConfig::any_referenced_tsconfig] for a `tsconfig` with references that form a cycle.
@@ -1115,26 +1141,37 @@ impl<'a> OwnerSearch<'a> {
     /// Then some tsconfig has a reference left out of its `references_resolved`. That
     /// reference still counts for what can be reached, so the tsconfig it names is loaded.
     fn any_referenced_tsconfig_in_cycle(
-        &self,
         tsconfig: &Arc<TsConfig>,
         predicate: impl Fn(&TsConfig) -> bool,
-    ) -> bool {
+        load: OwnerSearchLoad<'_>,
+    ) -> Result<bool, ResolveError> {
         let mut seen = FxHashSet::from_iter([tsconfig.path().to_path_buf()]);
         let mut queue = vec![Arc::clone(tsconfig)];
         let mut next = 0;
         while let Some(current) = queue.get(next).cloned() {
             next += 1;
-            let cut = current.references_cut.iter().filter_map(|path| (self.load)(path));
-            for reference in current.references_resolved.iter().cloned().chain(cut) {
+            for reference in &current.references_resolved {
+                if seen.insert(reference.path().to_path_buf()) {
+                    if predicate(reference) {
+                        return Ok(true);
+                    }
+                    queue.push(Arc::clone(reference));
+                }
+            }
+            for path in &current.references_cut {
+                if seen.contains(path) {
+                    continue;
+                }
+                let Some(reference) = load(path)? else { continue };
                 if seen.insert(reference.path().to_path_buf()) {
                     if predicate(&reference) {
-                        return true;
+                        return Ok(true);
                     }
                     queue.push(reference);
                 }
             }
         }
-        false
+        Ok(false)
     }
 }
 

@@ -84,6 +84,10 @@ pub enum ResolveError {
     #[error("Failed to load tsconfig {path:?}: {source}")]
     TsconfigLoadFailed { path: PathBuf, source: Box<Self> },
 
+    /// Tsconfig `extends` and project `references` traversal exceeded the depth or work limit.
+    #[error("Tsconfig traversal limit exceeded at {0}")]
+    TsconfigTraversalLimit(PathBuf),
+
     #[error("{0}")]
     IOError(IOError),
 

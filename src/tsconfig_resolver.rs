@@ -3,12 +3,33 @@ use std::{
     sync::Arc,
 };
 
+use rustc_hash::{FxHashMap, FxHashSet};
+
 use crate::{
-    CachedPath, Ctx, ResolveError, ResolveOptions, ResolveResult, ResolverImpl, Specifier,
+    Cache, CachedPath, Ctx, ResolveError, ResolveOptions, ResolveResult, ResolverImpl, Specifier,
     SpecifierError, TsConfig, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
     path::{PathUtil, is_path_relative},
     tsconfig::{OwnerSearch, TsconfigCacheable},
 };
+
+/// Default maximum nesting depth shared by tsconfig `extends` and project `references`.
+const DEFAULT_MAX_TSCONFIG_DEPTH: usize = 64;
+
+/// Default maximum traversal entries shared by tsconfig `extends` and project `references`
+/// in one configuration graph operation.
+const DEFAULT_MAX_TSCONFIG_WORK: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TsconfigTraversalLimit {
+    pub max_depth: usize,
+    pub max_work: usize,
+}
+
+impl Default for TsconfigTraversalLimit {
+    fn default() -> Self {
+        Self { max_depth: DEFAULT_MAX_TSCONFIG_DEPTH, max_work: DEFAULT_MAX_TSCONFIG_WORK }
+    }
+}
 
 /// The conditions an `extends` target is looked up with in a package's `exports` and `imports`.
 const EXTENDS_CONDITION_NAMES: [&str; 2] = ["node", "import"];
@@ -65,9 +86,125 @@ pub struct TsconfigResolveContext {
     extending: LoadStack,
     /// The tsconfigs whose `references` are being loaded.
     referencing: LoadStack,
+    /// Bounds on nesting depth and total traversal work for this operation.
+    limit: TsconfigTraversalLimit,
+    /// Total entries charged in this operation so far.
+    work: usize,
+    /// Root tsconfig file currently being loaded (reported if the limit is exhausted).
+    root_path: PathBuf,
+    /// Staged raw tsconfigs for the current root load; committed to `Cache` only on success.
+    pending_raw: FxHashMap<PathBuf, Arc<TsConfig>>,
+    /// Staged built tsconfigs for the current root load; committed to `Cache` only on success.
+    pending_built: FxHashMap<PathBuf, Arc<TsConfig>>,
+    /// Cached `(root, path)` entries whose full subgraph work has already been accounted for
+    /// in this operation, so repeat visits only charge 1.
+    seen_cached: FxHashSet<(bool, PathBuf)>,
 }
 
 impl TsconfigResolveContext {
+    fn new(limit: TsconfigTraversalLimit) -> Self {
+        Self { limit, ..Self::default() }
+    }
+
+    fn depth(&self) -> usize {
+        self.extending.paths.len() + self.referencing.paths.len()
+    }
+
+    fn work(&self) -> usize {
+        self.work
+    }
+
+    fn limit_error(&self) -> ResolveError {
+        ResolveError::TsconfigTraversalLimit(self.root_path.clone())
+    }
+
+    fn charge_entry(&mut self) -> Result<(), ResolveError> {
+        if self.depth() > self.limit.max_depth {
+            return Err(self.limit_error());
+        }
+        self.work = self.work.saturating_add(1);
+        if self.work > self.limit.max_work {
+            return Err(self.limit_error());
+        }
+        Ok(())
+    }
+
+    fn check_depth_with(&self, subtree_depth: usize) -> Result<(), ResolveError> {
+        if self.depth().saturating_add(subtree_depth) > self.limit.max_depth {
+            return Err(self.limit_error());
+        }
+        Ok(())
+    }
+
+    fn charge_cached_subgraph(
+        &mut self,
+        root: bool,
+        cached: &TsConfig,
+    ) -> Result<(), ResolveError> {
+        self.check_depth_with(cached.traversal_depth())?;
+        if self.seen_cached.insert((root, cached.path().to_path_buf())) {
+            let extra = cached.traversal_work().saturating_sub(1);
+            self.work = self.work.saturating_add(extra);
+            if self.work > self.limit.max_work {
+                return Err(self.limit_error());
+            }
+            self.mark_subgraph_seen(root, cached);
+        }
+        Ok(())
+    }
+
+    fn charge_cached_root(&mut self, cached: &TsConfig) -> Result<(), ResolveError> {
+        let prev_root = std::mem::replace(&mut self.root_path, cached.path().to_path_buf());
+        let result = self.charge_entry().and_then(|()| self.charge_cached_subgraph(true, cached));
+        self.root_path = prev_root;
+        result
+    }
+
+    fn mark_subgraph_seen(&mut self, root: bool, cached: &TsConfig) {
+        for path in cached.extended_paths() {
+            self.seen_cached.insert((false, path.clone()));
+        }
+        if root {
+            let mut stack: Vec<&Arc<TsConfig>> = cached.references_resolved.iter().collect();
+            while let Some(reference) = stack.pop() {
+                if self.seen_cached.insert((true, reference.path().to_path_buf())) {
+                    for path in reference.extended_paths() {
+                        self.seen_cached.insert((false, path.clone()));
+                    }
+                    stack.extend(&reference.references_resolved);
+                }
+            }
+        }
+    }
+
+    fn get_pending(&self, root: bool, path: &Path) -> Option<Arc<TsConfig>> {
+        let map = if root { &self.pending_built } else { &self.pending_raw };
+        map.get(path).cloned()
+    }
+
+    fn stage_raw(&mut self, path: PathBuf, tsconfig: Arc<TsConfig>) {
+        self.pending_raw.insert(path, tsconfig);
+    }
+
+    fn stage_built(&mut self, path: PathBuf, tsconfig: Arc<TsConfig>) {
+        self.pending_built.insert(path, tsconfig);
+    }
+
+    fn commit(&mut self, cache: &Cache) {
+        for (path, tsconfig) in self.pending_raw.drain() {
+            self.seen_cached.insert((false, path.clone()));
+            cache.insert_tsconfig_raw(path, tsconfig);
+        }
+        for (path, tsconfig) in self.pending_built.drain() {
+            self.seen_cached.insert((true, path.clone()));
+            cache.insert_tsconfig_built(path, tsconfig);
+        }
+    }
+
+    fn discard_pending(&mut self) {
+        self.pending_raw.clear();
+        self.pending_built.clear();
+    }
     /// Runs `cb` while the `extends` of the tsconfig at `path` are loaded.
     ///
     /// Returns the result of `cb` and where the tsconfig may be cached, see
@@ -216,11 +353,16 @@ impl ResolverImpl {
             .cloned()
     }
 
+    fn tsconfig_resolve_context(&self) -> TsconfigResolveContext {
+        TsconfigResolveContext::new(self.tsconfig_traversal_limit)
+    }
+
     /// Find tsconfig.json of a path by traversing parent directories.
     ///
     /// # Errors
     ///
     /// * [ResolveError::TsconfigLoadFailed]
+    /// * [ResolveError::TsconfigTraversalLimit]
     fn find_tsconfig_impl(
         &self,
         cached_path: &CachedPath,
@@ -234,12 +376,23 @@ impl ResolverImpl {
                 self.find_tsconfig_auto(cached_path, /* strict */ true)
             }
             Some(TsconfigDiscovery::Manual(o)) => {
-                let Some(tsconfig) = self.find_tsconfig_manual(o)? else { return Ok(None) };
+                let mut graph_ctx = self.tsconfig_resolve_context();
+                let mut loaded_fresh = false;
+                let Some(tsconfig) =
+                    self.find_tsconfig_manual_with_ctx(o, &mut graph_ctx, &mut loaded_fresh)?
+                else {
+                    return Ok(None);
+                };
+                if !loaded_fresh {
+                    graph_ctx.charge_cached_root(&tsconfig)?;
+                }
                 // The file may belong to a project that the configured tsconfig references.
-                let load = |path: &Path| self.resolve_tsconfig(path).ok();
-                let mut search =
-                    OwnerSearch::new(cached_path.path(), /* relaxed */ false, &load);
-                let owner = search.search(&tsconfig).or_else(|| search.into_fallback());
+                let mut search = OwnerSearch::new(cached_path.path(), /* relaxed */ false);
+                let owner = search
+                    .search(&tsconfig, &mut |path| {
+                        self.load_tsconfig_for_owner_search(path, o.references, &mut graph_ctx)
+                    })?
+                    .or_else(|| search.into_fallback());
                 Ok(Some(owner.unwrap_or(tsconfig)))
             }
         }
@@ -258,18 +411,22 @@ impl ResolverImpl {
         } else {
             cached_path.parent(&self.cache)
         };
-        let load = |path: &Path| self.resolve_tsconfig(path).ok();
-        let mut search = OwnerSearch::new(cached_path.path(), /* relaxed */ !strict, &load);
+        let mut graph_ctx = self.tsconfig_resolve_context();
+        let mut search = OwnerSearch::new(cached_path.path(), /* relaxed */ !strict);
         // The tsconfig nearest to the file.
         let mut nearest: Option<Arc<TsConfig>> = None;
         while let Some(cv) = cache_value {
             // Like TypeScript, look for `tsconfig.json` and then for `jsconfig.json`. The
             // directory remembers the first one it has.
+            let mut loaded_fresh = false;
             let mut tsconfig = cv
                 .tsconfig
                 .get_or_try_init(|| {
-                    match self.load_tsconfig_in(&cv, "tsconfig.json", &mut ctx)? {
-                        None => self.load_tsconfig_in(&cv, "jsconfig.json", &mut ctx),
+                    loaded_fresh = true;
+                    match self.load_tsconfig_in(&cv, "tsconfig.json", &mut ctx, &mut graph_ctx)? {
+                        None => {
+                            self.load_tsconfig_in(&cv, "jsconfig.json", &mut ctx, &mut graph_ctx)
+                        }
                         tsconfig => Ok(tsconfig),
                     }
                 })
@@ -278,15 +435,25 @@ impl ResolverImpl {
             loop {
                 match tsconfig {
                     Ok(Some(tsconfig)) => {
+                        if !loaded_fresh {
+                            graph_ctx.charge_cached_root(&tsconfig)?;
+                        }
                         // The nearest tsconfig that owns the file, itself or through its
                         // references, is the one. Otherwise keep walking up.
-                        if let Some(owner) = search.search(&tsconfig) {
+                        if let Some(owner) = search.search(&tsconfig, &mut |path| {
+                            self.load_tsconfig_for_owner_search(
+                                path,
+                                TsconfigReferences::Auto,
+                                &mut graph_ctx,
+                            )
+                        })? {
                             return Ok(Some(owner));
                         }
                         has_jsconfig_beside &= tsconfig.path().ends_with("tsconfig.json");
                         nearest.get_or_insert(tsconfig);
                     }
                     Ok(None) => break,
+                    Err(error @ ResolveError::TsconfigTraversalLimit(_)) => return Err(error),
                     // The file has a usable tsconfig nearer to it. One further up that cannot
                     // be loaded (in a home directory, say) is not this file's problem.
                     Err(_) if nearest.is_some() => break,
@@ -299,9 +466,13 @@ impl ResolverImpl {
                 // under its own path.
                 has_jsconfig_beside = false;
                 let jsconfig_path = self.cache.value(&cv.path().join("jsconfig.json"));
+                loaded_fresh = false;
                 tsconfig = jsconfig_path
                     .tsconfig
-                    .get_or_try_init(|| self.load_tsconfig_at(&jsconfig_path, &mut ctx))
+                    .get_or_try_init(|| {
+                        loaded_fresh = true;
+                        self.load_tsconfig_at(&jsconfig_path, &mut ctx, &mut graph_ctx)
+                    })
                     .cloned();
             }
             cache_value = cv.parent(&self.cache);
@@ -321,8 +492,9 @@ impl ResolverImpl {
         directory: &CachedPath,
         name: &str,
         ctx: &mut Ctx,
+        graph_ctx: &mut TsconfigResolveContext,
     ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
-        self.load_tsconfig_at(&self.cache.value(&directory.path().join(name)), ctx)
+        self.load_tsconfig_at(&self.cache.value(&directory.path().join(name)), ctx, graph_ctx)
     }
 
     /// The tsconfig at `path`, for discovery: `None` when there is no such file, and when it
@@ -331,11 +503,12 @@ impl ResolverImpl {
         &self,
         path: &CachedPath,
         ctx: &mut Ctx,
+        graph_ctx: &mut TsconfigResolveContext,
     ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
         if !self.is_file(path, ctx) {
             return Ok(None);
         }
-        match self.resolve_tsconfig(path.path()) {
+        match self.load_tsconfig_root(path.path(), TsconfigReferences::Auto, graph_ctx) {
             Ok(tsconfig) => Ok(Some(tsconfig)),
             // Skip unreadable tsconfig files (e.g. permission denied)
             // and continue walking parent directories
@@ -348,30 +521,53 @@ impl ResolverImpl {
         }
     }
 
+    fn load_tsconfig_for_owner_search(
+        &self,
+        path: &Path,
+        references: TsconfigReferences,
+        graph_ctx: &mut TsconfigResolveContext,
+    ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
+        match self.load_tsconfig_root(path, references, graph_ctx) {
+            Ok(tsconfig) => Ok(Some(tsconfig)),
+            Err(err @ ResolveError::TsconfigTraversalLimit(_)) => Err(err),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// The manually configured tsconfig ([`TsconfigDiscovery::Manual`]); `Auto` discovery is
     /// deliberately skipped.
     pub(crate) fn manual_tsconfig(&self) -> Result<Option<Arc<TsConfig>>, ResolveError> {
         match &self.options.tsconfig {
-            Some(TsconfigDiscovery::Manual(o)) => self.find_tsconfig_manual(o),
+            Some(TsconfigDiscovery::Manual(o)) => {
+                let mut graph_ctx = self.tsconfig_resolve_context();
+                let mut loaded_fresh = false;
+                let tsconfig =
+                    self.find_tsconfig_manual_with_ctx(o, &mut graph_ctx, &mut loaded_fresh)?;
+                if !loaded_fresh && let Some(ref tsconfig) = tsconfig {
+                    graph_ctx.charge_cached_root(tsconfig)?;
+                }
+                Ok(tsconfig)
+            }
             _ => Ok(None),
         }
     }
 
-    fn find_tsconfig_manual(
+    fn find_tsconfig_manual_with_ctx(
         &self,
         tsconfig_options: &TsconfigOptions,
+        graph_ctx: &mut TsconfigResolveContext,
+        loaded_fresh: &mut bool,
     ) -> Result<Option<Arc<TsConfig>>, ResolveError> {
         // Cache the loaded tsconfig in /
         self.cache
             .value(Path::new("/"))
             .tsconfig
             .get_or_try_init(|| {
-                let mut ctx = TsconfigResolveContext::default();
-                self.load_tsconfig(
-                    true,
+                *loaded_fresh = true;
+                self.load_tsconfig_root(
                     &tsconfig_options.config_file,
                     tsconfig_options.references,
-                    &mut ctx,
+                    graph_ctx,
                 )
                 .map(Some)
             })
@@ -394,6 +590,8 @@ impl ResolverImpl {
     ///
     /// * [ResolveError::TsconfigNotFound] if there is no tsconfig at `path`.
     /// * [ResolveError::TsconfigLoadFailed] if it cannot be read or parsed.
+    /// * [ResolveError::TsconfigTraversalLimit] if `extends` and `references` traversal exceeds
+    ///   the depth or work limit.
     pub fn resolve_tsconfig<P: AsRef<Path>>(&self, path: P) -> Result<Arc<TsConfig>, ResolveError> {
         let path = path.as_ref();
         let references = match &self.options.tsconfig {
@@ -403,31 +601,98 @@ impl ResolverImpl {
             }
             None => TsconfigReferences::Disabled,
         };
-        self.load_tsconfig(true, path, references, &mut TsconfigResolveContext::default())
+        let mut ctx = self.tsconfig_resolve_context();
+        self.load_tsconfig_root(path, references, &mut ctx)
     }
 
-    fn load_tsconfig(
+    fn load_tsconfig_root(
         &self,
-        root: bool,
         path: &Path,
         references: TsconfigReferences,
         ctx: &mut TsconfigResolveContext,
     ) -> Result<Arc<TsConfig>, ResolveError> {
-        self.cache.get_tsconfig(root, path, |tsconfig| {
-            let directory = self.cache.value(tsconfig.directory());
-            tracing::trace!(tsconfig = ?tsconfig, "load_tsconfig");
-
-            if ctx.is_already_extended(tsconfig.path()) {
-                let cycle = ctx.get_extended_configs_with(tsconfig.path().to_path_buf());
-                ctx.mark_cycle(tsconfig.path());
-                return Err(ResolveError::TsconfigCircularExtend(cycle.into()));
+        let tsconfig_path = self.cache.tsconfig_file_path(path);
+        let prev_root = std::mem::replace(&mut ctx.root_path, tsconfig_path.to_path_buf());
+        let result = ctx
+            .charge_entry()
+            .and_then(|()| self.load_tsconfig_entry(true, path, &tsconfig_path, references, ctx));
+        ctx.root_path = prev_root;
+        match result {
+            Ok(tsconfig) => {
+                ctx.commit(&self.cache);
+                Ok(tsconfig)
             }
+            Err(err) => {
+                ctx.discard_pending();
+                Err(err)
+            }
+        }
+    }
 
-            let cacheable = self.extend_tsconfig(&directory, tsconfig, ctx);
-            let references_complete = !tsconfig.load_references(references)
-                || self.load_tsconfig_references(tsconfig, references, ctx);
-            Ok(if references_complete { cacheable } else { TsconfigCacheable::No })
-        })
+    fn load_tsconfig_entry(
+        &self,
+        root: bool,
+        requested_path: &Path,
+        tsconfig_path: &Path,
+        references: TsconfigReferences,
+        ctx: &mut TsconfigResolveContext,
+    ) -> Result<Arc<TsConfig>, ResolveError> {
+        if let Some(tsconfig) = ctx.get_pending(root, tsconfig_path) {
+            ctx.check_depth_with(tsconfig.traversal_depth())?;
+            return Ok(tsconfig);
+        }
+        if let Some(tsconfig) = self.cache.cached_tsconfig(root, tsconfig_path) {
+            ctx.charge_cached_subgraph(root, &tsconfig)?;
+            return Ok(tsconfig);
+        }
+        if ctx.is_already_extended(tsconfig_path) {
+            let cycle = ctx.get_extended_configs_with(tsconfig_path.to_path_buf());
+            ctx.mark_cycle(tsconfig_path);
+            return Err(ResolveError::TsconfigCircularExtend(cycle.into()));
+        }
+
+        let mut tsconfig = self.cache.read_tsconfig(root, requested_path, tsconfig_path)?;
+        let directory = self.cache.value(tsconfig.directory());
+        tracing::trace!(tsconfig = ?tsconfig, "load_tsconfig");
+
+        let work_before_children = ctx.work();
+        let (cacheable, extends_depth, extends_max_child_work) =
+            self.extend_tsconfig(&directory, &mut tsconfig, ctx)?;
+        let extends_work = (ctx.work() - work_before_children + 1)
+            .max(1usize.saturating_add(extends_max_child_work));
+
+        let (references_complete, refs_depth, refs_max_child_work) =
+            if tsconfig.load_references(references) {
+                self.load_tsconfig_references(&mut tsconfig, references, ctx)?
+            } else {
+                (true, 0, 0)
+            };
+        let total_depth = extends_depth.max(refs_depth);
+        let total_work = (ctx.work() - work_before_children + 1)
+            .max(1usize.saturating_add(extends_max_child_work.max(refs_max_child_work)));
+        let cacheable = if references_complete { cacheable } else { TsconfigCacheable::No };
+
+        tsconfig.set_should_build(false);
+        let cache_raw = cacheable == TsconfigCacheable::Yes;
+        if root {
+            if cache_raw {
+                tsconfig.set_traversal_stats(extends_depth, extends_work);
+                ctx.stage_raw(tsconfig_path.to_path_buf(), Arc::new(tsconfig.clone()));
+            }
+            tsconfig.set_traversal_stats(total_depth, total_work);
+            let built = self.cache.build_tsconfig(tsconfig);
+            if cacheable != TsconfigCacheable::No {
+                ctx.stage_built(tsconfig_path.to_path_buf(), Arc::clone(&built));
+            }
+            Ok(built)
+        } else {
+            tsconfig.set_traversal_stats(extends_depth, extends_work);
+            let raw = Arc::new(tsconfig);
+            if cache_raw {
+                ctx.stage_raw(tsconfig_path.to_path_buf(), Arc::clone(&raw));
+            }
+            Ok(raw)
+        }
     }
 
     /// Loads the tsconfigs that `tsconfig` references, each of them with its own references.
@@ -438,23 +703,28 @@ impl ResolverImpl {
     /// References may form a cycle. A reference to a tsconfig whose references are being
     /// loaded is not loaded again; the tsconfig only remembers which file it names.
     ///
-    /// Returns whether the result may be cached, see [LoadStack::cycle_start].
+    /// Returns whether the result may be cached, see [LoadStack::cycle_start], along with the
+    /// maximum depth and child work observed across the references.
     fn load_tsconfig_references(
         &self,
         tsconfig: &mut TsConfig,
         references: TsconfigReferences,
         ctx: &mut TsconfigResolveContext,
-    ) -> bool {
+    ) -> Result<(bool, usize, usize), ResolveError> {
         let path = tsconfig.path().to_path_buf();
         let reference_paths = tsconfig
             .references
             .iter()
             .map(|reference| tsconfig.directory().normalize_with(&reference.path))
             .collect::<Vec<_>>();
-        let ((loaded, cut), complete) = ctx.with_referencing_file(path.clone(), |ctx| {
+        let (result, complete) = ctx.with_referencing_file(path.clone(), |ctx| {
             let mut loaded = Vec::with_capacity(reference_paths.len());
             let mut cut = Vec::new();
+            let mut max_depth = 0usize;
+            let mut max_child_work = 0usize;
             for reference_path in reference_paths {
+                ctx.charge_entry()?;
+                max_depth = max_depth.max(1);
                 // The file the reference stands for, which is what the tsconfigs being loaded
                 // are known by.
                 let reference_file = self.cache.tsconfig_file_path(&reference_path);
@@ -464,16 +734,27 @@ impl ResolverImpl {
                     ctx.mark_reference_cycle(&reference_file);
                     cut.push(reference_file.into_owned());
                 } else {
-                    loaded.push(self.load_tsconfig(
+                    match self.load_tsconfig_entry(
                         /* root */ true,
                         &reference_path,
+                        &reference_file,
                         references,
                         ctx,
-                    ));
+                    ) {
+                        Ok(reference) => {
+                            max_depth =
+                                max_depth.max(1usize.saturating_add(reference.traversal_depth()));
+                            max_child_work = max_child_work.max(reference.traversal_work());
+                            loaded.push(Ok(reference));
+                        }
+                        Err(err @ ResolveError::TsconfigTraversalLimit(_)) => return Err(err),
+                        Err(err) => loaded.push(Err(err)),
+                    }
                 }
             }
-            (loaded, cut)
+            Ok((loaded, cut, max_depth, max_child_work))
         });
+        let (loaded, cut, max_depth, max_child_work) = result?;
         let mut resolved = Vec::with_capacity(loaded.len());
         for reference in loaded {
             match reference {
@@ -482,7 +763,7 @@ impl ResolverImpl {
             }
         }
         tsconfig.set_references(resolved, cut);
-        complete
+        Ok((complete, max_depth, max_child_work))
     }
 
     /// Loads the tsconfigs that `tsconfig` extends and merges them into it.
@@ -491,31 +772,50 @@ impl ResolverImpl {
     /// reported (see [TsConfig::diagnostics]) and skipped, so the options that did load still
     /// apply.
     ///
-    /// Returns where the result may be cached, see [TsconfigResolveContext::with_extended_file].
+    /// Returns where the result may be cached, see [TsconfigResolveContext::with_extended_file],
+    /// along with the maximum depth and child work observed across the extended configs.
     fn extend_tsconfig(
         &self,
         directory: &CachedPath,
         tsconfig: &mut TsConfig,
         ctx: &mut TsconfigResolveContext,
-    ) -> TsconfigCacheable {
+    ) -> Result<(TsconfigCacheable, usize, usize), ResolveError> {
         let specifiers = tsconfig.extends().map(ToString::to_string).collect::<Vec<_>>();
         if specifiers.is_empty() {
-            return TsconfigCacheable::Yes;
+            return Ok((TsconfigCacheable::Yes, 0, 0));
         }
-        let (loaded, cacheable) = ctx.with_extended_file(tsconfig.path().to_owned(), |ctx| {
-            specifiers
-                .iter()
-                .map(|specifier| {
-                    let path = self.get_extended_tsconfig_path(directory, tsconfig, specifier)?;
-                    self.load_tsconfig(
-                        /* root */ false,
-                        &path,
-                        TsconfigReferences::Disabled,
-                        ctx,
-                    )
-                })
-                .collect::<Vec<_>>()
+        let (result, cacheable) = ctx.with_extended_file(tsconfig.path().to_owned(), |ctx| {
+            let mut loaded = Vec::with_capacity(specifiers.len());
+            let mut max_depth = 0usize;
+            let mut max_child_work = 0usize;
+            for specifier in &specifiers {
+                ctx.charge_entry()?;
+                max_depth = max_depth.max(1);
+                let base = self
+                    .get_extended_tsconfig_path(directory, tsconfig, specifier)
+                    .and_then(|path| {
+                        let tsconfig_path = self.cache.tsconfig_file_path(&path);
+                        self.load_tsconfig_entry(
+                            /* root */ false,
+                            &path,
+                            &tsconfig_path,
+                            TsconfigReferences::Disabled,
+                            ctx,
+                        )
+                    });
+                match base {
+                    Ok(base) => {
+                        max_depth = max_depth.max(1usize.saturating_add(base.traversal_depth()));
+                        max_child_work = max_child_work.max(base.traversal_work());
+                        loaded.push(Ok(base));
+                    }
+                    Err(err @ ResolveError::TsconfigTraversalLimit(_)) => return Err(err),
+                    Err(err) => loaded.push(Err(err)),
+                }
+            }
+            Ok((loaded, max_depth, max_child_work))
         });
+        let (loaded, max_depth, max_child_work) = result?;
         let mut bases = Vec::with_capacity(loaded.len());
         for base in loaded {
             match base {
@@ -540,7 +840,7 @@ impl ResolverImpl {
         for base in bases.iter().rev() {
             tsconfig.extend_tsconfig(base);
         }
-        cacheable
+        Ok((cacheable, max_depth, max_child_work))
     }
 
     /// Resolves
@@ -692,7 +992,13 @@ impl ResolverImpl {
         let fallback = crate::alias::compile_alias(&options.fallback);
         // Extends-resolution never toggles `yarn_pnp`, so reuse the same cache (and thus the
         // same underlying filesystem) rather than rebuilding it.
-        Self { options, cache: Arc::clone(&self.cache), alias, fallback }
+        Self {
+            options,
+            cache: Arc::clone(&self.cache),
+            alias,
+            fallback,
+            tsconfig_traversal_limit: self.tsconfig_traversal_limit,
+        }
     }
 
     /// Resolves an `extends` target that is looked up in a package, with `resolve`.

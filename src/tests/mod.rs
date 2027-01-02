@@ -34,6 +34,7 @@ mod tsconfig_parse;
 mod tsconfig_paths;
 mod tsconfig_project_references;
 mod tsconfig_root_dirs;
+mod tsconfig_traversal_limit;
 #[cfg(target_os = "windows")]
 mod windows;
 

@@ -17,12 +17,12 @@ use super::{
     cached_path::{CachedPath, CachedPathImpl},
     hasher::IdentityHasher,
 };
+#[cfg(test)]
+use crate::tsconfig::TsconfigCacheable;
 use crate::{
     FileMetadata, FileSystem, PackageJson, ResolveError, ResolveOptions, TsConfig,
-    context::ResolveContext as Ctx,
-    package_map::PackageMapCache,
-    path::PathUtil,
-    tsconfig::{BuiltPathsCache, TsconfigCacheable},
+    context::ResolveContext as Ctx, package_map::PackageMapCache, path::PathUtil,
+    tsconfig::BuiltPathsCache,
 };
 
 /// Cache implementation used for caching filesystem access.
@@ -267,6 +267,7 @@ impl Cache {
     /// `callback` completes a freshly parsed tsconfig with what it `extends` and references.
     /// It returns where the result may be cached: a tsconfig loaded with a circular `extends`
     /// cut short depends on where the load started, so it is handed back uncached.
+    #[cfg(test)]
     pub(crate) fn get_tsconfig<
         F: FnOnce(&mut TsConfig) -> Result<TsconfigCacheable, ResolveError>,
     >(
@@ -288,27 +289,7 @@ impl Cache {
         }
 
         // Not in any cache, parse from file.
-        let tsconfig_string = self.fs.read_to_string(&tsconfig_path).map_err(|err| {
-            if err.kind() == io::ErrorKind::NotFound {
-                ResolveError::TsconfigNotFound(path.to_path_buf())
-            } else {
-                ResolveError::TsconfigLoadFailed {
-                    path: tsconfig_path.to_path_buf(),
-                    source: Box::new(ResolveError::from(err)),
-                }
-            }
-        })?;
-        let canonical_path = self
-            .canonicalize(&self.value(&tsconfig_path))
-            .unwrap_or_else(|_| tsconfig_path.to_path_buf());
-        let mut tsconfig = TsConfig::parse(root, &tsconfig_path, &canonical_path, tsconfig_string)
-            .map_err(|error| ResolveError::TsconfigLoadFailed {
-                path: tsconfig_path.to_path_buf(),
-                source: Box::new(ResolveError::from_serde_json_error(
-                    tsconfig_path.to_path_buf(),
-                    &error,
-                )),
-            })?;
+        let mut tsconfig = self.read_tsconfig(root, path, &tsconfig_path)?;
 
         // Run callback (extends/references processing)
         let cacheable = callback(&mut tsconfig)?;
@@ -319,29 +300,71 @@ impl Cache {
         let cache_raw = cacheable == TsconfigCacheable::Yes;
         if root {
             if cache_raw {
-                self.tsconfigs_raw.insert(tsconfig_path.to_path_buf(), Arc::new(tsconfig.clone()));
+                self.insert_tsconfig_raw(tsconfig_path.to_path_buf(), Arc::new(tsconfig.clone()));
             }
             // Build and cache built version
-            tsconfig.set_should_build(true);
-            let tsconfig = Arc::new(tsconfig.build(&self.tsconfig_paths_built));
+            let tsconfig = self.build_tsconfig(tsconfig);
             // The built version is only handed to a load that starts from this tsconfig.
             if cacheable != TsconfigCacheable::No {
-                self.tsconfigs_built.insert(tsconfig_path.into_owned(), Arc::clone(&tsconfig));
+                self.insert_tsconfig_built(tsconfig_path.into_owned(), Arc::clone(&tsconfig));
             }
             Ok(tsconfig)
         } else {
             // Return unbuilt version
             let tsconfig = Arc::new(tsconfig);
             if cache_raw {
-                self.tsconfigs_raw.insert(tsconfig_path.into_owned(), Arc::clone(&tsconfig));
+                self.insert_tsconfig_raw(tsconfig_path.into_owned(), Arc::clone(&tsconfig));
             }
             Ok(tsconfig)
         }
     }
 
+    pub(crate) fn read_tsconfig(
+        &self,
+        root: bool,
+        requested_path: &Path,
+        tsconfig_path: &Path,
+    ) -> Result<TsConfig, ResolveError> {
+        let tsconfig_string = self.fs.read_to_string(tsconfig_path).map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                ResolveError::TsconfigNotFound(requested_path.to_path_buf())
+            } else {
+                ResolveError::TsconfigLoadFailed {
+                    path: tsconfig_path.to_path_buf(),
+                    source: Box::new(ResolveError::from(err)),
+                }
+            }
+        })?;
+        let canonical_path = self
+            .canonicalize(&self.value(tsconfig_path))
+            .unwrap_or_else(|_| tsconfig_path.to_path_buf());
+        TsConfig::parse(root, tsconfig_path, &canonical_path, tsconfig_string).map_err(|error| {
+            ResolveError::TsconfigLoadFailed {
+                path: tsconfig_path.to_path_buf(),
+                source: Box::new(ResolveError::from_serde_json_error(
+                    tsconfig_path.to_path_buf(),
+                    &error,
+                )),
+            }
+        })
+    }
+
+    pub(crate) fn build_tsconfig(&self, mut tsconfig: TsConfig) -> Arc<TsConfig> {
+        tsconfig.set_should_build(true);
+        Arc::new(tsconfig.build(&self.tsconfig_paths_built))
+    }
+
+    pub(crate) fn insert_tsconfig_raw(&self, path: PathBuf, tsconfig: Arc<TsConfig>) {
+        self.tsconfigs_raw.insert(path, tsconfig);
+    }
+
+    pub(crate) fn insert_tsconfig_built(&self, path: PathBuf, tsconfig: Arc<TsConfig>) {
+        self.tsconfigs_built.insert(path, tsconfig);
+    }
+
     /// The tsconfig cached under `path`: built for `root`, with only its `extends` applied
     /// otherwise.
-    fn cached_tsconfig(&self, root: bool, path: &Path) -> Option<Arc<TsConfig>> {
+    pub(crate) fn cached_tsconfig(&self, root: bool, path: &Path) -> Option<Arc<TsConfig>> {
         let tsconfigs = if root { &self.tsconfigs_built } else { &self.tsconfigs_raw };
         tsconfigs.get(path).map(|tsconfig| Arc::clone(tsconfig.value()))
     }

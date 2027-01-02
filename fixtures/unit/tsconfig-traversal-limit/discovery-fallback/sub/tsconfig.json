@@ -1,0 +1,8 @@
+{
+  "include": ["included"],
+  "compilerOptions": {
+    "paths": {
+      "@sub/*": ["./src/*"]
+    }
+  }
+}

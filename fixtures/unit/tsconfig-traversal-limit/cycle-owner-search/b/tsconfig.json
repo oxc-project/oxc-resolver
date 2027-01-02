@@ -1,0 +1,9 @@
+{
+  "include": ["../src"],
+  "references": [{ "path": "../a" }],
+  "compilerOptions": {
+    "paths": {
+      "@owner/*": ["../src/b/*"]
+    }
+  }
+}

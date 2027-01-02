@@ -126,8 +126,16 @@ impl ResolverImpl {
         // the one that is discovered for the containing file.
         let tsconfig = match &self.options.tsconfig {
             None => None,
-            Some(TsconfigDiscovery::Manual(_)) => self.manual_tsconfig().ok().flatten(),
-            Some(_) => self.find_tsconfig(containing_file).ok().flatten(),
+            Some(TsconfigDiscovery::Manual(_)) => match self.manual_tsconfig() {
+                Ok(tsconfig) => tsconfig,
+                Err(err @ ResolveError::TsconfigTraversalLimit(_)) => return Err(err),
+                Err(_) => None,
+            },
+            Some(_) => match self.find_tsconfig(containing_file) {
+                Ok(tsconfig) => tsconfig,
+                Err(err @ ResolveError::TsconfigTraversalLimit(_)) => return Err(err),
+                Err(_) => None,
+            },
         };
         let mut ctx = Ctx {
             tsconfig_module_options: tsconfig
