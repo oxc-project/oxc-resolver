@@ -2,8 +2,6 @@
 
 use rustc_hash::FxHashSet;
 
-use std::path::Path;
-
 use crate::{EnforceExtension, Resolution, ResolveContext, ResolveError, ResolveOptions, Resolver};
 
 #[test]
@@ -155,6 +153,8 @@ fn extension_combinations() {
 #[test]
 #[cfg(not(target_os = "windows"))] // MemoryFS's path separator is always `/`.
 fn found_again() {
+    use std::path::Path;
+
     use super::memory_fs::MemoryFS;
     use crate::{AliasValue, ResolveContext, ResolverGeneric};
 

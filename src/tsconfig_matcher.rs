@@ -682,30 +682,36 @@ fn directory_of_pattern() {
 /// Going by the directory that all of `files` and `include` are in does not change what matches.
 #[test]
 fn directory_of_matcher() {
+    // A path without a drive is not absolute on Windows.
+    const ROOT: &str = if cfg!(windows) { "C:" } else { "" };
     let entries = ["/a/b/**/*", "/a/bc/*.ts", "/a/b", "/a/b/c/x.ts", "/**/c", "/d/*", "//a/b/*"];
     let names = ["a", "b", "bc", "c", "d", "", "x.ts", "x.vue"];
     let mut paths = vec![];
     for first in names {
         for second in names {
             for third in names {
-                paths.push(format!("/{first}/{second}/{third}"));
-                paths.push(format!("/{first}/{second}/{third}/x.ts"));
+                paths.push(format!("{ROOT}/{first}/{second}/{third}"));
+                paths.push(format!("{ROOT}/{first}/{second}/{third}/x.ts"));
             }
         }
     }
-    let directory = |files: &[PathBuf], include: &[PathBuf]| {
-        FileMatcher::new(files, include, &[], false).directory.to_string()
+    let rooted = |path: &str| PathBuf::from(format!("{ROOT}{path}"));
+    let directory = |files: &[&str], include: &[&str]| {
+        let rooted = |paths: &[&str]| paths.iter().map(|path| rooted(path)).collect::<Vec<_>>();
+        FileMatcher::new(&rooted(files), &rooted(include), &[], false).directory.to_string()
     };
-    assert_eq!(directory(&[], &["/a/b/**/*".into(), "/a/b/*".into()]), "/a/b");
-    assert_eq!(directory(&["/a/b/c/x.ts".into()], &["/a/b/**/*".into()]), "/a/b");
-    assert_eq!(directory(&[], &["/a/b/*".into(), "/a/bc/*".into()]), "/a");
-    assert_eq!(directory(&["/x.ts".into()], &["/a/b/*".into()]), "");
-    assert_eq!(directory(&[], &["/a/b/*".into(), "/**/c".into()]), "");
+    // The patterns have no directory to compare when they begin with a drive.
+    let expected = |directory| if cfg!(windows) { "" } else { directory };
+    assert_eq!(directory(&[], &["/a/b/**/*", "/a/b/*"]), expected("/a/b"));
+    assert_eq!(directory(&["/a/b/c/x.ts"], &["/a/b/**/*"]), expected("/a/b"));
+    assert_eq!(directory(&[], &["/a/b/*", "/a/bc/*"]), expected("/a"));
+    assert_eq!(directory(&["/x.ts"], &["/a/b/*"]), "");
+    assert_eq!(directory(&[], &["/a/b/*", "/**/c"]), "");
 
     let mut matched = 0;
     for first in entries {
         for second in entries {
-            let (first, second) = (PathBuf::from(first), PathBuf::from(second));
+            let (first, second) = (rooted(first), rooted(second));
             for (files, include) in [
                 (vec![], vec![]),
                 (vec![first.clone(), second.clone()], vec![]),
