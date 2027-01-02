@@ -213,9 +213,21 @@ impl CachedPath {
         if matches!(head, Component::Prefix(..) | Component::RootDir) {
             return cache.value(subpath);
         }
+        // Leading `..` go to a parent, which the cache has.
+        let mut base = self.clone();
+        let mut head = Some(head);
+        while let Some(Component::CurDir | Component::ParentDir) = head {
+            if head == Some(Component::ParentDir)
+                && let Some(parent) = base.parent(cache)
+            {
+                base = parent;
+            }
+            head = components.next();
+        }
+        let Some(head) = head else { return base };
         SCRATCH_PATH.with_borrow_mut(|path| {
             path.clear();
-            path.push(&self.path);
+            path.push(&base.path);
             // Fold `head` in by hand rather than `std::iter::once(head).chain(components)`, whose
             // `Chain<Once<_>, Components>` adapter bloats the stack frame.
             push_normalized_component(path, head);
