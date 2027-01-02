@@ -32,15 +32,12 @@ fn main() {
         condition_names: vec!["node".into(), "import".into()],
         // CJS
         // condition_names: vec!["node".into(), "require".into()],
-        tsconfig: Some(tsconfig_path.map_or_else(
-            || TsconfigDiscovery::Auto,
-            |config_file| {
-                TsconfigDiscovery::Manual(TsconfigOptions {
-                    config_file,
-                    references: TsconfigReferences::Auto,
-                })
-            },
-        )),
+        tsconfig: Some(tsconfig_path.map_or(TsconfigDiscovery::Auto, |config_file| {
+            TsconfigDiscovery::Manual(TsconfigOptions {
+                config_file,
+                references: TsconfigReferences::Auto,
+            })
+        })),
         ..ResolveOptions::default()
     };
 

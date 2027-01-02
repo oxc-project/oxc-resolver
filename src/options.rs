@@ -173,6 +173,9 @@ pub struct ResolveOptions {
     /// On Windows, 8.3 short names in a symlink target are replaced with their long names,
     /// e.g. `C:\PROGRA~1` becomes `C:\Program Files`.
     ///
+    /// On Windows, a symlink target on the link's drive takes the link's drive-letter case,
+    /// e.g. `C:\project\dep` becomes `c:\project\dep` for a link in `c:\project\node_modules`.
+    ///
     /// Default `true`
     pub symlinks: bool,
 

@@ -244,6 +244,7 @@ impl FileSystemOs {
         cfg_select! {
             target_os = "windows" => {
                 let target = crate::windows::strip_windows_prefix(target)?;
+                let target = crate::windows::match_drive_letter_case(path, target);
                 Ok(crate::windows::expand_short_names(path, target))
             }
             _ => Ok(target),
