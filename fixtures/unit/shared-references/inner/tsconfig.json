@@ -1,0 +1,1 @@
+{ "include": ["*.ts"], "references": [{ "path": "./tsconfig.other.json" }] }
