@@ -413,9 +413,7 @@ impl ResolverImpl {
         if let Some(parent) = dir.parent(&self.cache) {
             // Skip /node_modules/@scope/package.json
             if parent.is_node_modules()
-                && dir
-                    .path()
-                    .file_name()
+                && path::file_name(dir.path())
                     .is_some_and(|name| name.as_encoded_bytes().starts_with(b"@"))
             {
                 return Ok(None);
@@ -2268,7 +2266,7 @@ impl ResolverImpl {
             return Ok(None);
         }
         // 1. Assert: url corresponds to an existing file.
-        let ext = cached_path.path().extension().and_then(|ext| ext.to_str());
+        let ext = path::extension(cached_path.path()).and_then(|ext| ext.to_str());
         match ext {
             // 2. If url ends in ".mjs", then
             //   1. Return "module".
